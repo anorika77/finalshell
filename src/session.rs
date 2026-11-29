@@ -8,7 +8,7 @@ use crate::{
     config::{
         AUTH_AGENT, AUTH_KEY, AUTH_KEYBOARD_INTERACTIVE, AUTH_PASSWORD, ConfigError, Host, Store,
     },
-    importer::{FinalShellEntry, parse_ssh_config},
+    importer::{FinalShellEntry, ImportPreview, parse_ssh_config},
     ssh::{SshClient, SshCredentials, SshError, SshOptions},
 };
 
@@ -97,6 +97,26 @@ impl ConnectionManager {
 
     pub fn client(&self, host_id: &str) -> Option<&SshClient> {
         self.clients.get(host_id)
+    }
+
+    /// Build a selectable import preview against the current live profiles.
+    pub fn preview_import(&self, entries: Vec<FinalShellEntry>) -> ImportPreview {
+        let existing = self
+            .store
+            .hosts
+            .iter()
+            .filter(|host| !host.deleted())
+            .cloned()
+            .collect::<Vec<_>>();
+        ImportPreview::new(entries, &existing)
+    }
+
+    /// Apply only selected preview rows; duplicates are checked again at commit time.
+    pub fn apply_import_preview(
+        &mut self,
+        preview: &ImportPreview,
+    ) -> Result<Vec<String>, ConnectionError> {
+        self.import_entries(preview.selected_entries())
     }
 
     /// Import OpenSSH client profiles. Existing targets are left untouched;
@@ -197,7 +217,13 @@ impl ConnectionManager {
                 parent = if let Some(id) = folders.get(&key) {
                     id.clone()
                 } else {
-                    let id = self.store.add_folder(name, parent);
+                    let id = self
+                        .store
+                        .folders
+                        .iter()
+                        .find(|folder| folder.parent == parent && folder.name == name)
+                        .map(|folder| folder.id.clone())
+                        .unwrap_or_else(|| self.store.add_folder(name.clone(), parent.clone()));
                     folders.insert(key, id.clone());
                     id
                 };
