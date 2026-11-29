@@ -57,6 +57,30 @@ impl From<SshError> for ConnectionError {
     }
 }
 
+/// Table-import preview keeps passwords out of the persistent host configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableImportPreview {
+    pub preview: ImportPreview,
+    pub passwords: Vec<Option<String>>,
+    pub problems: Vec<crate::table_import::TableProblem>,
+}
+
+impl TableImportPreview {
+    fn from_parsed(parsed: crate::table_import::TableImport, existing: &[Host]) -> Self {
+        let passwords = parsed.entries.iter().map(|entry| entry.password.clone()).collect();
+        let entries = parsed.entries.into_iter().map(|entry| FinalShellEntry {
+            host: entry.host,
+            folders: entry.folders,
+            needs_key: false,
+        }).collect();
+        Self {
+            preview: ImportPreview::new(entries, existing),
+            passwords,
+            problems: parsed.problems,
+        }
+    }
+}
+
 /// Saved SSH profiles and live connections. Secrets are supplied at connect time only.
 pub struct ConnectionManager {
     config_path: PathBuf,
@@ -192,18 +216,18 @@ impl ConnectionManager {
     /// Import FinalShell's native connection directory without importing encrypted secrets.
     /// Apply selected normalized import entries in one transaction.
     /// Duplicate targets are rechecked against the live store before insertion.
-    fn import_entries(
+    fn import_entries_with_passwords(
         &mut self,
-        entries: Vec<FinalShellEntry>,
-    ) -> Result<Vec<String>, ConnectionError> {
+        entries: Vec<(FinalShellEntry, Option<String>)>,
+    ) -> Result<Vec<(String, Option<String>)>, ConnectionError> {
         let previous = self.store.clone();
         let mut imported = Vec::new();
         let mut folders = BTreeMap::<String, String>::new();
 
-        for entry in entries {
+        for (entry, password) in entries {
             let mut host = entry.host;
             if self.store.hosts.iter().any(|candidate| {
-                candidate.deleted_at.is_empty()
+                !candidate.deleted()
                     && candidate.addr.eq_ignore_ascii_case(&host.addr)
                     && candidate.port_or_22() == host.port_or_22()
                     && candidate.user == host.user
@@ -217,10 +241,7 @@ impl ConnectionManager {
                 parent = if let Some(id) = folders.get(&key) {
                     id.clone()
                 } else {
-                    let id = self
-                        .store
-                        .folders
-                        .iter()
+                    let id = self.store.folders.iter()
                         .find(|folder| folder.parent == parent && folder.name == name)
                         .map(|folder| folder.id.clone())
                         .unwrap_or_else(|| self.store.add_folder(name.clone(), parent.clone()));
@@ -230,7 +251,8 @@ impl ConnectionManager {
             }
             host.folder = parent;
             self.store.add(host);
-            imported.push(self.store.hosts.last().expect("host added").id.clone());
+            let id = self.store.hosts.last().expect("host added").id.clone();
+            imported.push((id, password));
         }
 
         if let Err(error) = self.save() {
@@ -238,6 +260,14 @@ impl ConnectionManager {
             return Err(error.into());
         }
         Ok(imported)
+    }
+
+    fn import_entries(
+        &mut self,
+        entries: Vec<FinalShellEntry>,
+    ) -> Result<Vec<String>, ConnectionError> {
+        self.import_entries_with_passwords(entries.into_iter().map(|entry| (entry, None)).collect())
+            .map(|rows| rows.into_iter().map(|(id, _)| id).collect())
     }
 
     pub fn import_finalshell_dir(
@@ -276,46 +306,34 @@ impl ConnectionManager {
         self.import_entries(entries)
     }
 
+    pub fn preview_table_import(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<TableImportPreview, ConnectionError> {
+        let parsed = crate::table_import::read_table(path).map_err(ConnectionError::Config)?;
+        let existing = self.store.hosts.iter().filter(|host| !host.deleted()).cloned().collect::<Vec<_>>();
+        Ok(TableImportPreview::from_parsed(parsed, &existing))
+    }
+
+    pub fn apply_table_import_preview(
+        &mut self,
+        preview: &TableImportPreview,
+    ) -> Result<Vec<(String, Option<String>)>, ConnectionError> {
+        let entries = preview.preview.selected_indices().into_iter().map(|index| {
+            (
+                preview.preview.rows[index].entry.clone(),
+                preview.passwords.get(index).cloned().flatten(),
+            )
+        }).collect();
+        self.import_entries_with_passwords(entries)
+    }
+
     pub fn import_table(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<(String, Option<String>)>, ConnectionError> {
-        let parsed = crate::table_import::read_table(path).map_err(ConnectionError::Config)?;
-        let previous = self.store.clone();
-        let mut imported = Vec::new();
-        let mut folders = BTreeMap::<String, String>::new();
-        for entry in parsed.entries {
-            let host = entry.host;
-            if self.store.hosts.iter().any(|candidate| {
-                !candidate.deleted()
-                    && candidate.addr.eq_ignore_ascii_case(&host.addr)
-                    && candidate.port_or_22() == host.port_or_22()
-                    && candidate.user == host.user
-            }) {
-                continue;
-            }
-            let mut parent = String::new();
-            for name in entry.folders {
-                let key = format!("{parent}/{name}");
-                parent = if let Some(id) = folders.get(&key) {
-                    id.clone()
-                } else {
-                    let id = self.store.add_folder(name, parent);
-                    folders.insert(key, id.clone());
-                    id
-                };
-            }
-            let mut host = host;
-            host.folder = parent;
-            self.store.add(host);
-            let id = self.store.hosts.last().expect("host added").id.clone();
-            imported.push((id, entry.password));
-        }
-        if let Err(error) = self.save() {
-            self.store = previous;
-            return Err(error.into());
-        }
-        Ok(imported)
+        let preview = self.preview_table_import(path)?;
+        self.apply_table_import_preview(&preview)
     }
 
     pub fn save(&self) -> Result<(), ConfigError> {

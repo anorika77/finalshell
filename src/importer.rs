@@ -402,11 +402,20 @@ impl ImportPreview {
         true
     }
 
-    pub fn selected_entries(&self) -> Vec<FinalShellEntry> {
+    pub fn selected_indices(&self) -> Vec<usize> {
         self.rows
             .iter()
-            .filter(|row| row.selected && row.duplicate_of.is_none())
-            .map(|row| row.entry.clone())
+            .enumerate()
+            .filter_map(|(index, row)| {
+                (row.selected && row.duplicate_of.is_none()).then_some(index)
+            })
+            .collect()
+    }
+
+    pub fn selected_entries(&self) -> Vec<FinalShellEntry> {
+        self.selected_indices()
+            .into_iter()
+            .map(|index| self.rows[index].entry.clone())
             .collect()
     }
 }
