@@ -67,12 +67,20 @@ pub struct TableImportPreview {
 
 impl TableImportPreview {
     fn from_parsed(parsed: crate::table_import::TableImport, existing: &[Host]) -> Self {
-        let passwords = parsed.entries.iter().map(|entry| entry.password.clone()).collect();
-        let entries = parsed.entries.into_iter().map(|entry| FinalShellEntry {
-            host: entry.host,
-            folders: entry.folders,
-            needs_key: false,
-        }).collect();
+        let passwords = parsed
+            .entries
+            .iter()
+            .map(|entry| entry.password.clone())
+            .collect();
+        let entries = parsed
+            .entries
+            .into_iter()
+            .map(|entry| FinalShellEntry {
+                host: entry.host,
+                folders: entry.folders,
+                needs_key: false,
+            })
+            .collect();
         Self {
             preview: ImportPreview::new(entries, existing),
             passwords,
@@ -241,7 +249,10 @@ impl ConnectionManager {
                 parent = if let Some(id) = folders.get(&key) {
                     id.clone()
                 } else {
-                    let id = self.store.folders.iter()
+                    let id = self
+                        .store
+                        .folders
+                        .iter()
                         .find(|folder| folder.parent == parent && folder.name == name)
                         .map(|folder| folder.id.clone())
                         .unwrap_or_else(|| self.store.add_folder(name.clone(), parent.clone()));
@@ -311,7 +322,13 @@ impl ConnectionManager {
         path: impl AsRef<Path>,
     ) -> Result<TableImportPreview, ConnectionError> {
         let parsed = crate::table_import::read_table(path).map_err(ConnectionError::Config)?;
-        let existing = self.store.hosts.iter().filter(|host| !host.deleted()).cloned().collect::<Vec<_>>();
+        let existing = self
+            .store
+            .hosts
+            .iter()
+            .filter(|host| !host.deleted())
+            .cloned()
+            .collect::<Vec<_>>();
         Ok(TableImportPreview::from_parsed(parsed, &existing))
     }
 
@@ -319,12 +336,17 @@ impl ConnectionManager {
         &mut self,
         preview: &TableImportPreview,
     ) -> Result<Vec<(String, Option<String>)>, ConnectionError> {
-        let entries = preview.preview.selected_indices().into_iter().map(|index| {
-            (
-                preview.preview.rows[index].entry.clone(),
-                preview.passwords.get(index).cloned().flatten(),
-            )
-        }).collect();
+        let entries = preview
+            .preview
+            .selected_indices()
+            .into_iter()
+            .map(|index| {
+                (
+                    preview.preview.rows[index].entry.clone(),
+                    preview.passwords.get(index).cloned().flatten(),
+                )
+            })
+            .collect();
         self.import_entries_with_passwords(entries)
     }
 
