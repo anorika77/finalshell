@@ -9,8 +9,8 @@ use crate::{
         AUTH_AGENT, AUTH_KEY, AUTH_KEYBOARD_INTERACTIVE, AUTH_PASSWORD, ConfigError, Host, Store,
     },
     importer::{
-        FinalShellEntry, ImportDuplicate, ImportPreview, SshConfigImportDiagnostic,
-        SshConfigImportPreview, parse_ssh_config,
+        FinalShellEntry, ImportDuplicate, ImportPreview, ImportProblem, ImportProblemReason,
+        ImportSourceKind, SshConfigImportDiagnostic, SshConfigImportPreview, parse_ssh_config,
     },
     ssh::{SshClient, SshCredentials, SshError, SshOptions},
 };
@@ -92,6 +92,22 @@ impl TableImportPreview {
     }
 }
 
+/// Outcome of applying a connection import preview.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportApplyReport {
+    pub imported_ids: Vec<String>,
+    pub skipped_duplicates: usize,
+    pub skipped_unselected: usize,
+    pub failed_problems: usize,
+    pub skipped_problems: usize,
+}
+
+impl ImportApplyReport {
+    pub fn imported_count(&self) -> usize {
+        self.imported_ids.len()
+    }
+}
+
 /// Saved SSH profiles and live connections. Secrets are supplied at connect time only.
 pub struct ConnectionManager {
     config_path: PathBuf,
@@ -151,7 +167,22 @@ impl ConnectionManager {
         &mut self,
         preview: &ImportPreview,
     ) -> Result<Vec<String>, ConnectionError> {
-        self.import_entries(preview.selected_entries())
+        Ok(self.apply_import_preview_report(preview)?.imported_ids)
+    }
+
+    /// Apply a preview and return imported, skipped, and failed counts.
+    pub fn apply_import_preview_report(
+        &mut self,
+        preview: &ImportPreview,
+    ) -> Result<ImportApplyReport, ConnectionError> {
+        let imported_ids = self.import_entries(preview.selected_entries())?;
+        Ok(ImportApplyReport {
+            imported_ids,
+            skipped_duplicates: preview.rows.iter().filter(|row| row.duplicate_of.is_some()).count(),
+            skipped_unselected: preview.rows.iter().filter(|row| row.duplicate_of.is_none() && !row.selected).count(),
+            failed_problems: preview.failed_problem_count(),
+            skipped_problems: preview.skipped_problem_count(),
+        })
     }
 
     /// Build a selectable OpenSSH preview while preserving ProxyJump aliases and diagnostics.
@@ -162,7 +193,18 @@ impl ConnectionManager {
     ) -> Result<SshConfigImportPreview, ConnectionError> {
         let entries = crate::importer::parse_ssh_config(text, local_user)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_ssh_entries(entries))
+        let mut preview = self.preview_ssh_entries(entries);
+        preview.preview.source = Some(ImportSourceKind::OpenSsh);
+        preview.preview.source_path = Some("<memory>".into());
+        preview
+            .preview
+            .problems
+            .extend(preview.diagnostics.iter().map(|diagnostic| ImportProblem {
+                location: diagnostic.host_alias.clone(),
+                reason: ImportProblemReason::Unsupported,
+                detail: diagnostic.message.clone(),
+            }));
+        Ok(preview)
     }
 
     /// Read an OpenSSH config file, expanding Include directives and exposing import diagnostics.
@@ -172,6 +214,7 @@ impl ConnectionManager {
         local_user: &str,
     ) -> Result<SshConfigImportPreview, ConnectionError> {
         let path = path.as_ref();
+        let source_path = path.display().to_string();
         let mut diagnostics = Vec::new();
         let mut count = 0usize;
         let text = crate::importer::expand_ssh_config_file(path, 0, &mut count, &mut diagnostics)
@@ -179,6 +222,8 @@ impl ConnectionManager {
         let entries = parse_ssh_config(&text, local_user)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
         let mut preview = self.preview_ssh_entries(entries);
+        preview.preview.source = Some(ImportSourceKind::OpenSsh);
+        preview.preview.source_path = Some(source_path);
         for diagnostic in diagnostics {
             preview.diagnostics.push(SshConfigImportDiagnostic {
                 host_alias: String::new(),
@@ -350,16 +395,18 @@ impl ConnectionManager {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<ImportPreview, ConnectionError> {
+        let path = path.as_ref();
         let entries = crate::importer::read_finalshell_dir(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries))
+        Ok(self.preview_import(entries).with_source(ImportSourceKind::FinalShell, path.display().to_string()))
     }
 
     /// Preview an Xshell session directory before applying it.
     pub fn preview_xshell(&self, path: impl AsRef<Path>) -> Result<ImportPreview, ConnectionError> {
+        let path = path.as_ref();
         let entries = crate::importer::read_xshell(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries))
+        Ok(self.preview_import(entries).with_source(ImportSourceKind::Xshell, path.display().to_string()))
     }
 
     /// Preview a MobaXterm session file before applying it.
@@ -367,9 +414,10 @@ impl ConnectionManager {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<ImportPreview, ConnectionError> {
+        let path = path.as_ref();
         let entries = crate::importer::read_mobaxterm(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries))
+        Ok(self.preview_import(entries).with_source(ImportSourceKind::MobaXterm, path.display().to_string()))
     }
 
     /// Preview a SecureCRT configuration directory before applying it.
@@ -377,9 +425,10 @@ impl ConnectionManager {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<ImportPreview, ConnectionError> {
+        let path = path.as_ref();
         let entries = crate::importer::read_securecrt(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries))
+        Ok(self.preview_import(entries).with_source(ImportSourceKind::SecureCrt, path.display().to_string()))
     }
 
     /// Apply selected normalized import entries in one transaction.
@@ -478,6 +527,7 @@ impl ConnectionManager {
         &self,
         path: impl AsRef<Path>,
     ) -> Result<TableImportPreview, ConnectionError> {
+        let path = path.as_ref();
         let parsed = crate::table_import::read_table(path).map_err(ConnectionError::Config)?;
         let existing = self
             .store
@@ -486,7 +536,20 @@ impl ConnectionManager {
             .filter(|host| !host.deleted())
             .cloned()
             .collect::<Vec<_>>();
-        Ok(TableImportPreview::from_parsed(parsed, &existing))
+        let mut preview = TableImportPreview::from_parsed(parsed, &existing);
+        preview.preview.source = Some(ImportSourceKind::Table);
+        preview.preview.source_path = Some(path.display().to_string());
+        preview.preview.problems = preview.problems.iter().map(|problem| ImportProblem {
+            location: format!("row {}", problem.row),
+            reason: match problem.reason {
+                "bad-port" => ImportProblemReason::BadPort,
+                "too-many-rows" => ImportProblemReason::TooManyRows,
+                "no-host" => ImportProblemReason::NoHost,
+                _ => ImportProblemReason::Broken,
+            },
+            detail: problem.detail.clone(),
+        }).collect();
+        Ok(preview)
     }
 
     pub fn apply_table_import_preview(
