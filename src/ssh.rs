@@ -622,6 +622,50 @@ impl SshClient {
             .map_err(|error| SshError::Sftp(error.to_string()))
     }
 
+    /// Executes a non-interactive command on a fresh SSH session channel.
+    /// The command's stdin is supplied separately so callers can invoke
+    /// the remote POSIX shell without depending on the user's login shell.
+    pub async fn exec_script(
+        &self,
+        command: &str,
+        input: &[u8],
+        timeout: Duration,
+        output_limit: usize,
+    ) -> Result<crate::monitor::ExecOutput, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        tokio::time::timeout(timeout, async {
+            channel.exec(true, command).await?;
+            if !input.is_empty() {
+                channel.data_bytes(input.to_vec()).await?;
+            }
+            channel.eof().await?;
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut status = None;
+            let mut signal = None;
+            while let Some(message) = channel.wait().await {
+                match message {
+                    russh::ChannelMsg::Data { data } => {
+                        let remaining = output_limit.saturating_sub(stdout.len());
+                        stdout.extend_from_slice(&data[..data.len().min(remaining)]);
+                    }
+                    russh::ChannelMsg::ExtendedData { data, .. } => {
+                        let remaining = (64 * 1024usize).saturating_sub(stderr.len());
+                        stderr.extend_from_slice(&data[..data.len().min(remaining)]);
+                    }
+                    russh::ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    russh::ChannelMsg::ExitSignal { signal_name, .. } => signal = Some(format!("{signal_name:?}")),
+                    russh::ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            channel.close().await?;
+            Ok::<_, SshError>(crate::monitor::ExecOutput {
+                stdout, stderr, exit_status: status, exit_signal: signal,
+            })
+        }).await.map_err(|_| SshError::Timeout)?
+    }
+
     pub fn is_closed(&self) -> bool {
         self.handle.is_closed()
     }

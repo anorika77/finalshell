@@ -2,6 +2,7 @@ pub mod config;
 pub mod command_tools;
 pub mod forward;
 pub mod importer;
+pub mod monitor;
 pub mod session;
 pub mod settings;
 pub mod sftp;
