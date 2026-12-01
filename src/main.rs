@@ -3,6 +3,7 @@ pub mod command_tools;
 pub mod forward;
 pub mod importer;
 pub mod monitor;
+pub mod processes;
 pub mod session;
 pub mod settings;
 pub mod sftp;
