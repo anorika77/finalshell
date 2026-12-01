@@ -35,16 +35,58 @@ impl Names {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct Shortcuts {
-    pub copy: String, pub paste: String, pub find: String, pub full_screen: String,
-    pub reconnect: String, pub previous_tab: String, pub next_tab: String,
-    pub close_tab: String, pub connection_manager: String, pub new_tab: String,
-    pub switch_tab: String, pub focus_command_bar: String, pub switch_left_panel: String,
-    pub toggle_bottom_panel: String, pub split_right: String, pub split_down: String,
-    pub zoom_pane: String, pub focus_pane_left: String, pub focus_pane_right: String,
-    pub focus_pane_up: String, pub focus_pane_down: String, pub move_pane_left: String,
-    pub move_pane_right: String, pub move_pane_up: String, pub move_pane_down: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub copy: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub paste: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub find: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub full_screen: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reconnect: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub previous_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub next_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub close_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub connection_manager: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub new_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub switch_tab: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus_command_bar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub switch_left_panel: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub toggle_bottom_panel: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub split_right: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub split_down: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub zoom_pane: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus_pane_left: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus_pane_right: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus_pane_up: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus_pane_down: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub move_pane_left: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub move_pane_right: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub move_pane_up: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub move_pane_down: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,68 +104,68 @@ pub enum RightClick { #[default] Menu, Paste, Copy, CopyOrPaste, Ignore }
 pub struct Settings {
     #[serde(default, skip_serializing_if = "is_default")] pub language: String,
     #[serde(default, skip_serializing_if = "is_default")] pub appearance: String,
-    #[serde(default)] pub sidebar_width: f32,
-    #[serde(default)] pub monitor_percent: f32,
-    #[serde(default)] pub terminal_percent: f32,
-    #[serde(default)] pub tree_width: f32,
-    #[serde(default)] pub monitor_hidden: Names,
-    #[serde(default)] pub proc_list_percent: f32,
-    #[serde(default)] pub proc_fields_percent: f32,
-    #[serde(default)] pub net_list_percent: f32,
-    #[serde(default)] pub bottom_panel_hidden: bool,
-    #[serde(default)] pub bottom_panel_side: String,
-    #[serde(default)] pub right_panel_width: f32,
-    #[serde(default)] pub monitor_side: String,
-    #[serde(default)] pub right_monitor_percent: f32,
-    #[serde(default)] pub command_editor_shown: bool,
-    #[serde(default)] pub command_editor_width: f32,
-    #[serde(default)] pub command_editor_percent: f32,
-    #[serde(default)] pub command_editor_no_enter: bool,
-    #[serde(default)] pub command_editor_clear: bool,
-    #[serde(default)] pub no_auto_select_tab: bool,
-    #[serde(default)] pub minimize_to_tray: bool,
-    #[serde(default)] pub no_confirm_close: bool,
-    #[serde(default)] pub confirm_close_session: bool,
-    #[serde(default)] pub keep_alive_seconds: i64,
-    #[serde(default)] pub ssh_agent: String,
-    #[serde(default)] pub copy_on_select: bool,
-    #[serde(default)] pub right_click: String,
-    #[serde(default)] pub no_link_click: bool,
-    #[serde(default)] pub wheel_lines: i64,
-    #[serde(default)] pub shortcuts: Shortcuts,
-    #[serde(default)] pub option_as_alt: bool,
-    #[serde(default)] pub term_backspace: String,
-    #[serde(default)] pub term_delete: String,
-    #[serde(default)] pub term_encoding: String,
-    #[serde(default)] pub local_shell: String,
-    #[serde(default)] pub term_font_family: String,
-    #[serde(default)] pub term_font_size: f32,
-    #[serde(default)] pub term_line_height: f32,
-    #[serde(default)] pub term_font_weight: i64,
-    #[serde(default)] pub term_no_ligatures: bool,
-    #[serde(default)] pub term_theme: String,
-    #[serde(default)] pub term_background: String,
-    #[serde(default)] pub term_background_fit: String,
-    #[serde(default)] pub term_background_opacity: f32,
-    #[serde(default)] pub download_dir: String,
-    #[serde(default)] pub ask_download_dir: bool,
-    #[serde(default)] pub keep_manager_open: bool,
-    #[serde(default)] pub left_panel_page: String,
-    #[serde(default)] pub connection_tree_expanded: Option<Vec<String>>,
-    #[serde(default)] pub file_icon_theme: String,
-    #[serde(default)] pub sftp_quick_delete: bool,
-    #[serde(default)] pub no_confirm_sftp_quick_delete: bool,
-    #[serde(default)] pub no_follow_terminal_dir: bool,
-    #[serde(default)] pub no_agent_icons: bool,
-    #[serde(default)] pub sync: Value,
-    #[serde(default)] pub no_command_bar: bool,
-    #[serde(default)] pub no_command_bar_paths: bool,
-    #[serde(default)] pub no_command_bar_history: bool,
-    #[serde(default)] pub no_command_bar_commands: bool,
-    #[serde(default)] pub no_server_history: bool,
-    #[serde(default)] pub geo_locations: String,
-    #[serde(default)] pub geo_locations_v6: String,
-    #[serde(default)] pub geo_online: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub sidebar_width: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub monitor_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub terminal_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub tree_width: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub monitor_hidden: Names,
+    #[serde(default, skip_serializing_if = "is_default")] pub proc_list_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub proc_fields_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub net_list_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub bottom_panel_hidden: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub bottom_panel_side: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub right_panel_width: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub monitor_side: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub right_monitor_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub command_editor_shown: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub command_editor_width: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub command_editor_percent: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub command_editor_no_enter: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub command_editor_clear: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_auto_select_tab: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub minimize_to_tray: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_confirm_close: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub confirm_close_session: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub keep_alive_seconds: i64,
+    #[serde(default, skip_serializing_if = "is_default")] pub ssh_agent: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub copy_on_select: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub right_click: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_link_click: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub wheel_lines: i64,
+    #[serde(default, skip_serializing_if = "is_default")] pub shortcuts: Shortcuts,
+    #[serde(default, skip_serializing_if = "is_default")] pub option_as_alt: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_backspace: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_delete: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_encoding: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub local_shell: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_font_family: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_font_size: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_line_height: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_font_weight: i64,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_no_ligatures: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_theme: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_background: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_background_fit: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub term_background_opacity: f32,
+    #[serde(default, skip_serializing_if = "is_default")] pub download_dir: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub ask_download_dir: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub keep_manager_open: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub left_panel_page: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub connection_tree_expanded: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_default")] pub file_icon_theme: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub sftp_quick_delete: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_confirm_sftp_quick_delete: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_follow_terminal_dir: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_agent_icons: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")] pub sync: Value,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_command_bar: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_command_bar_paths: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_command_bar_history: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_command_bar_commands: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub no_server_history: bool,
+    #[serde(default, skip_serializing_if = "is_default")] pub geo_locations: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub geo_locations_v6: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub geo_online: bool,
     #[serde(flatten)] pub extra: Map<String, Value>,
 }
 impl Settings {
