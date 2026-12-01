@@ -8,7 +8,10 @@ use crate::{
     config::{
         AUTH_AGENT, AUTH_KEY, AUTH_KEYBOARD_INTERACTIVE, AUTH_PASSWORD, ConfigError, Host, Store,
     },
-    importer::{\n        FinalShellEntry, ImportDuplicate, ImportPreview, SshConfigImportDiagnostic,\n        SshConfigImportPreview, parse_ssh_config,\n    },
+    importer::{
+        FinalShellEntry, ImportDuplicate, ImportPreview, SshConfigImportDiagnostic,
+        SshConfigImportPreview, parse_ssh_config,
+    },
     ssh::{SshClient, SshCredentials, SshError, SshOptions},
 };
 
