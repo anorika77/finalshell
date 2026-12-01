@@ -213,7 +213,10 @@ impl ConnectionManager {
                 });
             }
         }
-        let proxy_jumps = entries\n            .iter()\n            .map(|entry| entry.proxy_jump.clone())\n            .collect();
+        let proxy_jumps = entries
+            .iter()
+            .map(|entry| entry.proxy_jump.clone())
+            .collect();
         let rows = entries.into_iter().map(|entry| FinalShellEntry {
             host: entry.host, folders: Vec::new(), needs_key: false,
         }).collect();
