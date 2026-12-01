@@ -160,49 +160,64 @@ impl ConnectionManager {
         text: &str,
         local_user: &str,
     ) -> Result<SshConfigImportPreview, ConnectionError> {
-        let entries = parse_ssh_config(text, local_user)
+        let entries = crate::importer::parse_ssh_config(text, local_user)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        let existing = self
-            .store
-            .hosts
-            .iter()
-            .filter(|host| !host.deleted())
-            .cloned()
-            .collect::<Vec<_>>();
-        let aliases = entries
-            .iter()
-            .map(|entry| entry.host.name.to_ascii_lowercase())
-            .collect::<std::collections::BTreeSet<_>>();
+        Ok(self.preview_ssh_entries(entries))
+    }
+
+    /// Read an OpenSSH config file, expanding Include directives and exposing import diagnostics.
+    pub fn preview_ssh_config_file(
+        &self,
+        path: impl AsRef<Path>,
+        local_user: &str,
+    ) -> Result<SshConfigImportPreview, ConnectionError> {
+        let path = path.as_ref();
+        let mut diagnostics = Vec::new();
+        let mut count = 0usize;
+        let text = crate::importer::expand_ssh_config_file(path, 0, &mut count, &mut diagnostics)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        let entries = parse_ssh_config(&text, local_user)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        let mut preview = self.preview_ssh_entries(entries);
+        for diagnostic in diagnostics {
+            preview.diagnostics.push(SshConfigImportDiagnostic {
+                host_alias: String::new(),
+                message: format!("{}:{} [{}] {}", diagnostic.file, diagnostic.line, diagnostic.kind, diagnostic.message),
+            });
+        }
+        Ok(preview)
+    }
+
+    fn preview_ssh_entries(
+        &self,
+        entries: Vec<crate::importer::SshConfigEntry>,
+    ) -> SshConfigImportPreview {
+        let existing = self.store.hosts.iter().filter(|host| !host.deleted()).cloned().collect::<Vec<_>>();
+        let aliases = entries.iter().map(|entry| entry.host.name.to_ascii_lowercase()).collect::<std::collections::BTreeSet<_>>();
         let mut diagnostics = Vec::new();
         for entry in &entries {
             if let Some(jump) = &entry.proxy_jump {
-                let known_in_store = existing
-                    .iter()
-                    .any(|host| host.name.eq_ignore_ascii_case(jump));
-                if !aliases.contains(&jump.to_ascii_lowercase()) && !known_in_store {
+                let known = aliases.contains(&jump.to_ascii_lowercase())
+                    || existing.iter().any(|host| host.name.eq_ignore_ascii_case(jump));
+                if !known {
                     diagnostics.push(SshConfigImportDiagnostic {
                         host_alias: entry.host.name.clone(),
-                        message: format!(
-                            "ProxyJump '{jump}' is not present in this import or saved profiles; this connection will be imported without a jump host"
-                        ),
+                        message: format!("ProxyJump '{jump}' is unresolved; connection will be imported without a jump host"),
                     });
                 }
             }
+            if !entry.host.notes.is_empty() {
+                diagnostics.push(SshConfigImportDiagnostic {
+                    host_alias: entry.host.name.clone(),
+                    message: entry.host.notes.clone(),
+                });
+            }
         }
-        let proxy_jumps = entries.iter().map(|entry| entry.proxy_jump.clone()).collect();
-        let rows = entries
-            .into_iter()
-            .map(|entry| FinalShellEntry {
-                host: entry.host,
-                folders: Vec::new(),
-                needs_key: false,
-            })
-            .collect();
-        Ok(SshConfigImportPreview {
-            preview: ImportPreview::new(rows, &existing),
-            proxy_jumps,
-            diagnostics,
-        })
+        let proxy_jumps = entries\n            .iter()\n            .map(|entry| entry.proxy_jump.clone())\n            .collect();
+        let rows = entries.into_iter().map(|entry| FinalShellEntry {
+            host: entry.host, folders: Vec::new(), needs_key: false,
+        }).collect();
+        SshConfigImportPreview { preview: ImportPreview::new(rows, &existing), proxy_jumps, diagnostics }
     }
 
     /// Apply selected OpenSSH rows and resolve ProxyJump only to selected or already-saved hosts.
