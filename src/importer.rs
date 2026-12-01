@@ -250,9 +250,15 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
                 in_match = false;
                 patterns = args.clone();
                 if args.is_empty() {
-                    parser_notes.push(format!("line {}: Host directive has no patterns", index + 1));
+                    parser_notes.push(format!(
+                        "line {}: Host directive has no patterns",
+                        index + 1
+                    ));
                 } else if args.iter().all(|value| value.contains(['*', '?', '!'])) {
-                    parser_notes.push(format!("line {}: Host block contains patterns only", index + 1));
+                    parser_notes.push(format!(
+                        "line {}: Host block contains patterns only",
+                        index + 1
+                    ));
                 }
                 for name in args {
                     if !name.chars().any(|ch| matches!(ch, '*' | '?' | '!'))
@@ -264,7 +270,10 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             }
             "match" => {
                 in_match = true;
-                parser_notes.push(format!("line {}: Match block was skipped (unsupported condition)", index + 1));
+                parser_notes.push(format!(
+                    "line {}: Match block was skipped (unsupported condition)",
+                    index + 1
+                ));
             }
             _ if in_match => {}
             "include" => parser_notes.push(format!(
@@ -276,7 +285,8 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
                     if value.parse::<u16>().is_ok_and(|port| port > 0) {
                         lines.push((key, value.clone(), patterns.clone()));
                     } else {
-                        parser_notes.push(format!("line {}: invalid Port value '{value}'", index + 1));
+                        parser_notes
+                            .push(format!("line {}: invalid Port value '{value}'", index + 1));
                     }
                 }
             }
@@ -374,7 +384,8 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             if !host.notes.is_empty() {
                 host.notes.push_str("; ");
             }
-            host.notes.push_str("ProxyCommand was not imported (custom commands are unsupported)");
+            host.notes
+                .push_str("ProxyCommand was not imported (custom commands are unsupported)");
         }
         out.push(SshConfigEntry { host, proxy_jump });
     }
