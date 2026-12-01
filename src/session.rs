@@ -178,8 +178,16 @@ impl ConnectionManager {
         let imported_ids = self.import_entries(preview.selected_entries())?;
         Ok(ImportApplyReport {
             imported_ids,
-            skipped_duplicates: preview.rows.iter().filter(|row| row.duplicate_of.is_some()).count(),
-            skipped_unselected: preview.rows.iter().filter(|row| row.duplicate_of.is_none() && !row.selected).count(),
+            skipped_duplicates: preview
+                .rows
+                .iter()
+                .filter(|row| row.duplicate_of.is_some())
+                .count(),
+            skipped_unselected: preview
+                .rows
+                .iter()
+                .filter(|row| row.duplicate_of.is_none() && !row.selected)
+                .count(),
             failed_problems: preview.failed_problem_count(),
             skipped_problems: preview.skipped_problem_count(),
         })
@@ -398,7 +406,9 @@ impl ConnectionManager {
         let path = path.as_ref();
         let entries = crate::importer::read_finalshell_dir(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries).with_source(ImportSourceKind::FinalShell, path.display().to_string()))
+        Ok(self
+            .preview_import(entries)
+            .with_source(ImportSourceKind::FinalShell, path.display().to_string()))
     }
 
     /// Preview an Xshell session directory before applying it.
@@ -406,7 +416,9 @@ impl ConnectionManager {
         let path = path.as_ref();
         let entries = crate::importer::read_xshell(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries).with_source(ImportSourceKind::Xshell, path.display().to_string()))
+        Ok(self
+            .preview_import(entries)
+            .with_source(ImportSourceKind::Xshell, path.display().to_string()))
     }
 
     /// Preview a MobaXterm session file before applying it.
@@ -417,7 +429,9 @@ impl ConnectionManager {
         let path = path.as_ref();
         let entries = crate::importer::read_mobaxterm(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries).with_source(ImportSourceKind::MobaXterm, path.display().to_string()))
+        Ok(self
+            .preview_import(entries)
+            .with_source(ImportSourceKind::MobaXterm, path.display().to_string()))
     }
 
     /// Preview a SecureCRT configuration directory before applying it.
@@ -428,7 +442,9 @@ impl ConnectionManager {
         let path = path.as_ref();
         let entries = crate::importer::read_securecrt(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        Ok(self.preview_import(entries).with_source(ImportSourceKind::SecureCrt, path.display().to_string()))
+        Ok(self
+            .preview_import(entries)
+            .with_source(ImportSourceKind::SecureCrt, path.display().to_string()))
     }
 
     /// Apply selected normalized import entries in one transaction.
@@ -539,16 +555,20 @@ impl ConnectionManager {
         let mut preview = TableImportPreview::from_parsed(parsed, &existing);
         preview.preview.source = Some(ImportSourceKind::Table);
         preview.preview.source_path = Some(path.display().to_string());
-        preview.preview.problems = preview.problems.iter().map(|problem| ImportProblem {
-            location: format!("row {}", problem.row),
-            reason: match problem.reason {
-                "bad-port" => ImportProblemReason::BadPort,
-                "too-many-rows" => ImportProblemReason::TooManyRows,
-                "no-host" => ImportProblemReason::NoHost,
-                _ => ImportProblemReason::Broken,
-            },
-            detail: problem.detail.clone(),
-        }).collect();
+        preview.preview.problems = preview
+            .problems
+            .iter()
+            .map(|problem| ImportProblem {
+                location: format!("row {}", problem.row),
+                reason: match problem.reason {
+                    "bad-port" => ImportProblemReason::BadPort,
+                    "too-many-rows" => ImportProblemReason::TooManyRows,
+                    "no-host" => ImportProblemReason::NoHost,
+                    _ => ImportProblemReason::Broken,
+                },
+                detail: problem.detail.clone(),
+            })
+            .collect();
         Ok(preview)
     }
 
