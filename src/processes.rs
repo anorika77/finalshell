@@ -64,3 +64,70 @@ impl SshClient{
 #[derive(Debug,Clone,PartialEq,Eq)]pub struct Agent{pub name:&'static str,pub icon:Option<&'static str>}
 const AGENTS:&[(&str,&str,&[&str])]=&[("Claude Code","claudecode",&["claude","@anthropic-ai/claude-code"]),("Codex","codex",&["codex","@openai/codex"]),("Gemini CLI","geminicli",&["gemini","@google/gemini-cli"]),("pi","pi",&["pi","@mariozechner/pi-coding-agent"]),("opencode","opencode",&["opencode","opencode-ai"]),("Amp","amp",&["amp","@sourcegraph/amp"]),("Cursor CLI","cursor",&["cursor-agent"]),("GitHub Copilot CLI","githubcopilot",&["copilot","@github/copilot"]),("Qwen Code","qwen",&["qwen","@qwen-code/qwen-code"]),("Goose","goose",&["goose"]),("Kimi CLI","kimi",&["kimi"]),("Kiro CLI","kiro",&["kiro-cli"]),("Aider","",&["aider","aider-chat"]),("Crush","",&["crush"]),("Droid","",&["droid"]),("Auggie","",&["auggie","@augmentcode/auggie"])];
 pub fn find_agent(comm:&str,args:&[String])->Option<Agent>{let mut names=vec![comm.to_owned()];if let Some(p)=args.first(){names.push(p.rsplit('/').next().unwrap_or(p).into());for a in args.iter().skip(1){if a.starts_with('-'){continue}names.push(a.rsplit('/').next().unwrap_or(a).trim_end_matches(".js").into());break}}for n in names{for(name,icon,aliases)in AGENTS{if aliases.contains(&n.as_str()){return Some(Agent{name,icon:if icon.is_empty(){None}else{Some(icon)}})}}}None}
+
+#[derive(Debug,Clone,Default,PartialEq,Eq)]
+pub struct ShellState{pub directory:String,pub command:String,pub args:Vec<String>,pub agent:Option<Agent>}
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub struct ShellPick{pub index:usize,pub count:usize}
+const SHELL_SCRIPT:&str=r#"export LC_ALL=C
+: "$pane" "$panes"
+p=$$
+while :; do
+ read -r comm 2>/dev/null </proc/$p/comm || exit 0
+ case $comm in sshd*|dropbear*) break;; esac
+ read -r s 2>/dev/null </proc/$p/stat || exit 0
+ s=$(printf '%s' "$s" | sed 's/^.*) //')
+ set -- $s
+ [ "$2" -gt 1 ] 2>/dev/null || exit 0
+ p=$2
+done
+kids=$(cat /proc/$p/task/*/children 2>/dev/null)
+if [ -z "$kids" ]; then
+ for f in /proc/[0-9]*/stat; do
+  read -r s 2>/dev/null <$f || continue
+  s=$(printf '%s' "$s" | sed 's/^.*) //')
+  set -- $s
+  [ "$2" = "$p" ] || continue
+  c=$(printf '%s' "$f" | sed 's#^/proc/##;s#/stat$##')
+  kids="$kids $c"
+ done
+fi
+n=0; chosen=
+for c in $kids; do
+ read -r s 2>/dev/null </proc/$c/stat || continue
+ s=$(printf '%s' "$s" | sed 's/^.*) //')
+ set -- $s
+ [ "$5" = 0 ] && continue
+ n=$((n+1))
+ if [ "$n" = "$pane" ]; then chosen="$c $6"; fi
+done
+[ "$n" = "$panes" ] || exit 0
+set -- $chosen
+[ "$#" = 2 ] || exit 0
+shell=$1; fg=$2
+d=$(readlink /proc/$fg/cwd 2>/dev/null)
+[ -n "$d" ] || d=$(readlink /proc/$shell/cwd 2>/dev/null)
+echo "---FINALLYSHELL:dir---"
+printf '%s\n' "$d"
+echo "---FINALLYSHELL:fg---"
+read -r comm 2>/dev/null </proc/$fg/comm
+printf '%s\n' "$comm"
+dd if=/proc/$fg/cmdline bs=4096 count=1 2>/dev/null | tr '\0' '\n'
+"#;
+pub fn parse_shell_state(output:&str)->ShellState{
+ let Some((_,rest))=output.split_once("---FINALLYSHELL:dir---\n") else{return ShellState::default()};
+ let(dir,fg)=rest.split_once("---FINALLYSHELL:fg---\n").unwrap_or((rest,""));
+ let d=dir.trim_end_matches('\n');
+ let directory=if d.starts_with('/')&&!d.ends_with(" (deleted)")&&!d.contains('\n'){d.to_owned()}else{String::new()};
+ let mut lines=fg.lines();let command=lines.next().unwrap_or("").to_owned();let args:Vec<String>=lines.map(str::to_owned).collect();
+ let agent=find_agent(&command,&args);
+ ShellState{directory,command,args,agent}
+}
+impl SshClient{
+ pub async fn shell_state(&self,pick:ShellPick,timeout:Duration)->Result<ShellState,ProcessError>{
+  let p=if pick.index==0||pick.count==0||pick.index>pick.count{ShellPick{index:1,count:1}}else{pick};
+  let script=format!("pane={} panes={}\n{}",p.index,p.count,SHELL_SCRIPT);
+  let out=self.exec_script("sh -s",script.as_bytes(),timeout,16384).await?;
+  Ok(parse_shell_state(&out.stdout_text()))
+ }
+}
