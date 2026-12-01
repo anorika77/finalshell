@@ -137,9 +137,9 @@ pub(crate) fn expand_ssh_config_file(
                 }
                 match expand_ssh_config_file(&child, depth + 1, count, diagnostics) {
                     Ok(contents) => {
-                        output.push_str("__ssh_include_begin__\\n");
+                        output.push_str("__ssh_include_begin__\n");
                         output.push_str(&contents);
-                        output.push_str("__ssh_include_end__\\n");
+                        output.push_str("__ssh_include_end__\n");
                     }
                     Err(error) => diagnostics.push(SshConfigReadDiagnostic {
                         file: child.display().to_string(),
