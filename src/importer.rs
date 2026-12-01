@@ -602,9 +602,71 @@ pub enum ImportDuplicate {
     Earlier(usize),
 }
 
+/// The origin of an import preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportSourceKind {
+    FinalShell,
+    Xshell,
+    SecureCrt,
+    MobaXterm,
+    OpenSsh,
+    Table,
+}
+
+/// A source-level problem retained for the preview and final import report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportProblem {
+    pub location: String,
+    pub reason: ImportProblemReason,
+    pub detail: String,
+}
+
+/// Whether a source problem represents a failure or an intentional skip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportProblemReason {
+    Broken,
+    Unreadable,
+    TooLarge,
+    NoHost,
+    NotSsh,
+    Deleted,
+    Unsupported,
+    BadPort,
+    TooManyRows,
+}
+
+impl ImportProblemReason {
+    pub fn failed(self) -> bool {
+        !matches!(self, Self::NotSsh | Self::Deleted)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImportPreview {
     pub rows: Vec<ImportPreviewRow>,
+    pub source: Option<ImportSourceKind>,
+    pub source_path: Option<String>,
+    pub problems: Vec<ImportProblem>,
+}
+
+impl ImportPreview {
+    pub fn with_source(
+        mut self,
+        source: ImportSourceKind,
+        path: impl Into<String>,
+    ) -> Self {
+        self.source = Some(source);
+        self.source_path = Some(path.into());
+        self
+    }
+
+    pub fn failed_problem_count(&self) -> usize {
+        self.problems.iter().filter(|p| p.reason.failed()).count()
+    }
+
+    pub fn skipped_problem_count(&self) -> usize {
+        self.problems.iter().filter(|p| !p.reason.failed()).count()
+    }
 }
 
 impl ImportPreview {
@@ -626,7 +688,12 @@ impl ImportPreview {
                 duplicate_of,
             });
         }
-        Self { rows }
+        Self {
+            rows,
+            source: None,
+            source_path: None,
+            problems: Vec::new(),
+        }
     }
 
     pub fn selected_count(&self) -> usize {
