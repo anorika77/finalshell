@@ -157,12 +157,17 @@ pub(crate) fn expand_ssh_config_file(
 fn ssh_config_glob(pattern: &Path) -> Vec<PathBuf> {
     use std::path::Component;
     let mut paths = vec![PathBuf::new()];
-    if pattern.is_absolute() {
-        paths[0] = PathBuf::from(std::path::MAIN_SEPARATOR.to_string());
-    }
     for component in pattern.components() {
         match component {
-            Component::RootDir | Component::CurDir => {}
+            Component::Prefix(prefix) => {
+                paths[0] = PathBuf::from(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                for path in &mut paths {
+                    path.push(std::path::MAIN_SEPARATOR.to_string());
+                }
+            }
+            Component::CurDir => {}
             Component::ParentDir => {
                 for path in &mut paths {
                     path.push("..");
@@ -223,6 +228,7 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
     let mut patterns: Vec<String> = Vec::new();
     let mut in_match = false;
     let mut scope_stack: Vec<(Vec<String>, bool)> = Vec::new();
+    let mut parser_notes = Vec::<String>::new();
 
     for (index, raw) in text.lines().enumerate() {
         let (key, args) =
@@ -243,6 +249,11 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             "host" => {
                 in_match = false;
                 patterns = args.clone();
+                if args.is_empty() {
+                    parser_notes.push(format!("line {}: Host directive has no patterns", index + 1));
+                } else if args.iter().all(|value| value.contains(['*', '?', '!'])) {
+                    parser_notes.push(format!("line {}: Host block contains patterns only", index + 1));
+                }
                 for name in args {
                     if !name.chars().any(|ch| matches!(ch, '*' | '?' | '!'))
                         && !aliases.iter().any(|a| a.eq_ignore_ascii_case(&name))
@@ -251,9 +262,25 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
                     }
                 }
             }
-            "match" => in_match = true,
+            "match" => {
+                in_match = true;
+                parser_notes.push(format!("line {}: Match block was skipped (unsupported condition)", index + 1));
+            }
             _ if in_match => {}
-            "hostname" | "port" | "user" | "identityfile" | "proxyjump" | "proxycommand" => {
+            "include" => parser_notes.push(format!(
+                "line {}: Include is expanded only when reading a config file",
+                index + 1
+            )),
+            "port" => {
+                if let Some(value) = args.first() {
+                    if value.parse::<u16>().is_ok_and(|port| port > 0) {
+                        lines.push((key, value.clone(), patterns.clone()));
+                    } else {
+                        parser_notes.push(format!("line {}: invalid Port value '{value}'", index + 1));
+                    }
+                }
+            }
+            "hostname" | "user" | "identityfile" | "proxyjump" | "proxycommand" => {
                 if let Some(value) = args.first() {
                     lines.push((key, value.clone(), patterns.clone()));
                 }
@@ -330,6 +357,9 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
         {
             host.auth = AUTH_KEY.into();
             host.key_path = expand_identity(&identity, &alias, &addr, &user, local_user, port);
+            if host.key_path.contains('%') {
+                host.notes = "IdentityFile contains unsupported %-tokens".into();
+            }
         }
 
         let proxy_jump = settings
@@ -337,17 +367,28 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             .filter(|value| !value.eq_ignore_ascii_case("none"))
             .map(|value| value.split(',').next_back().unwrap_or("").trim().to_owned())
             .filter(|value| !value.is_empty());
-        if let Some(command) = settings
+        if settings
             .proxy_command
-            .filter(|value| !value.eq_ignore_ascii_case("none"))
+            .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
         {
-            host.notes = format!("ProxyCommand was not imported: {command}");
+            if !host.notes.is_empty() {
+                host.notes.push_str("; ");
+            }
+            host.notes.push_str("ProxyCommand was not imported (custom commands are unsupported)");
         }
         out.push(SshConfigEntry { host, proxy_jump });
     }
 
     let mut seen = BTreeSet::new();
     out.retain(|entry| seen.insert(entry.host.name.to_ascii_lowercase()));
+    if !parser_notes.is_empty() {
+        if let Some(first) = out.first_mut() {
+            if !first.host.notes.is_empty() {
+                first.host.notes.push_str("; ");
+            }
+            first.host.notes.push_str(&parser_notes.join("; "));
+        }
+    }
     Ok(out)
 }
 
