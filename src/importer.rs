@@ -116,7 +116,11 @@ pub(crate) fn expand_ssh_config_file(
                     break;
                 }
                 match expand_ssh_config_file(&child, depth + 1, count, diagnostics) {
-                    Ok(contents) => { output.push_str(&contents); }
+                    Ok(contents) => {
+                        output.push_str("__ssh_include_begin__\\n");
+                        output.push_str(&contents);
+                        output.push_str("__ssh_include_end__\\n");
+                    }
                     Err(error) => diagnostics.push(SshConfigReadDiagnostic {
                         file: child.display().to_string(), line: 0,
                         kind: "ssh-include-read".into(), message: error.to_string(),
@@ -183,6 +187,7 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
     let mut lines = Vec::<(String, String, Vec<String>)>::new();
     let mut patterns: Vec<String> = Vec::new();
     let mut in_match = false;
+    let mut scope_stack: Vec<(Vec<String>, bool)> = Vec::new();
 
     for (index, raw) in text.lines().enumerate() {
         let (key, args) =
@@ -191,6 +196,15 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             continue;
         }
         match key.as_str() {
+            "__ssh_include_begin__" => {
+                scope_stack.push((patterns.clone(), in_match));
+            }
+            "__ssh_include_end__" => {
+                if let Some((saved_patterns, saved_match)) = scope_stack.pop() {
+                    patterns = saved_patterns;
+                    in_match = saved_match;
+                }
+            }
             "host" => {
                 in_match = false;
                 patterns = args.clone();
@@ -1582,9 +1596,9 @@ mod ssh_include_tests {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("finalshell-ssh-include-{nonce}"));
         fs::create_dir_all(root.join("config.d")).unwrap();
-        fs::write(root.join("config"), "Host app\\n Include config.d/*.conf\\n ProxyJump bastion\\n").unwrap();
-        fs::write(root.join("config.d/a.conf"), "Host app\\n HostName app.internal\\n").unwrap();
-        fs::write(root.join("config.d/b.conf"), "Host bastion\\n HostName bastion.internal\\n").unwrap();
+        fs::write(root.join("config"), "Host app\n Include config.d/*.conf\n ProxyJump bastion\n").unwrap();
+        fs::write(root.join("config.d/a.conf"), "Host app\n HostName app.internal\n").unwrap();
+        fs::write(root.join("config.d/b.conf"), "Host bastion\n HostName bastion.internal\n").unwrap();
         let entries = read_ssh_config(root.join("config"), "local").unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].host.name, "app");
@@ -1595,7 +1609,7 @@ mod ssh_include_tests {
 
     #[test]
     fn preserves_proxy_command_as_an_explicit_import_note() {
-        let entries = parse_ssh_config("Host app\\n ProxyCommand nc %h %p\\n", "local").unwrap();
+        let entries = parse_ssh_config("Host app\n ProxyCommand nc %h %p\n", "local").unwrap();
         assert!(entries[0].host.notes.contains("ProxyCommand was not imported"));
     }
 }
