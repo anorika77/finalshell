@@ -3,6 +3,7 @@ pub mod command_tools;
 pub mod forward;
 pub mod importer;
 pub mod session;
+pub mod settings;
 pub mod sftp;
 pub mod ssh;
 pub mod table_import;
