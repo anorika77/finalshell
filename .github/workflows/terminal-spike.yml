@@ -1,14 +1,6 @@
 name: Terminal Engine Spike
 
 on:
-  push:
-    paths:
-      - "spikes/terminal-engine-smoke/**"
-      - ".github/workflows/terminal-spike.yml"
-  pull_request:
-    paths:
-      - "spikes/terminal-engine-smoke/**"
-      - ".github/workflows/terminal-spike.yml"
   workflow_dispatch:
 
 permissions:

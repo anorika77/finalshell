@@ -1,14 +1,6 @@
 name: UI Framework Spike - Iced
 
 on:
-  push:
-    paths:
-      - "spikes/ui-iced-smoke/**"
-      - ".github/workflows/ui-iced-spike.yml"
-  pull_request:
-    paths:
-      - "spikes/ui-iced-smoke/**"
-      - ".github/workflows/ui-iced-spike.yml"
   workflow_dispatch:
 
 permissions:

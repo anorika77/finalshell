@@ -1,14 +1,6 @@
 name: UI Framework Spike - GPUI CE
 
 on:
-  push:
-    paths:
-      - "spikes/ui-gpui-smoke/**"
-      - ".github/workflows/ui-gpui-spike.yml"
-  pull_request:
-    paths:
-      - "spikes/ui-gpui-smoke/**"
-      - ".github/workflows/ui-gpui-spike.yml"
   workflow_dispatch:
 
 permissions:
