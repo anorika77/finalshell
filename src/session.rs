@@ -345,7 +345,46 @@ impl ConnectionManager {
         self.apply_ssh_config_preview(&preview)
     }
 
-    /// Import FinalShell's native connection directory without importing encrypted secrets.
+    /// Preview a FinalShell native connection directory before applying it.
+    pub fn preview_finalshell_dir(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<ImportPreview, ConnectionError> {
+        let entries = crate::importer::read_finalshell_dir(path)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        Ok(self.preview_import(entries))
+    }
+
+    /// Preview an Xshell session directory before applying it.
+    pub fn preview_xshell(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<ImportPreview, ConnectionError> {
+        let entries = crate::importer::read_xshell(path)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        Ok(self.preview_import(entries))
+    }
+
+    /// Preview a MobaXterm session file before applying it.
+    pub fn preview_mobaxterm(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<ImportPreview, ConnectionError> {
+        let entries = crate::importer::read_mobaxterm(path)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        Ok(self.preview_import(entries))
+    }
+
+    /// Preview a SecureCRT configuration directory before applying it.
+    pub fn preview_securecrt(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<ImportPreview, ConnectionError> {
+        let entries = crate::importer::read_securecrt(path)
+            .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        Ok(self.preview_import(entries))
+    }
+
     /// Apply selected normalized import entries in one transaction.
     /// Duplicate targets are rechecked against the live store before insertion.
     fn import_entries_with_passwords(
@@ -405,40 +444,37 @@ impl ConnectionManager {
             .map(|rows| rows.into_iter().map(|(id, _)| id).collect())
     }
 
+    /// Backward-compatible one-shot import; the same preview/apply path is used.
     pub fn import_finalshell_dir(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, ConnectionError> {
-        let entries = crate::importer::read_finalshell_dir(path)
-            .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        self.import_entries(entries)
+        let preview = self.preview_finalshell_dir(path)?;
+        self.apply_import_preview(&preview)
     }
 
     pub fn import_xshell(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, ConnectionError> {
-        let entries = crate::importer::read_xshell(path)
-            .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        self.import_entries(entries)
+        let preview = self.preview_xshell(path)?;
+        self.apply_import_preview(&preview)
     }
 
     pub fn import_mobaxterm(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, ConnectionError> {
-        let entries = crate::importer::read_mobaxterm(path)
-            .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        self.import_entries(entries)
+        let preview = self.preview_mobaxterm(path)?;
+        self.apply_import_preview(&preview)
     }
 
     pub fn import_securecrt(
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<Vec<String>, ConnectionError> {
-        let entries = crate::importer::read_securecrt(path)
-            .map_err(|error| ConnectionError::Config(error.to_string()))?;
-        self.import_entries(entries)
+        let preview = self.preview_securecrt(path)?;
+        self.apply_import_preview(&preview)
     }
 
     pub fn preview_table_import(
