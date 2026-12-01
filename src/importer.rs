@@ -420,6 +420,22 @@ impl ImportPreview {
     }
 }
 
+/// OpenSSH preview keeps ProxyJump aliases aligned with selectable rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshConfigImportDiagnostic {
+    pub host_alias: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SshConfigImportPreview {
+    pub preview: ImportPreview,
+    /// ProxyJump alias for each preview row, in the same order.
+    pub proxy_jumps: Vec<Option<String>>,
+    /// Import limitations that should be shown alongside the preview.
+    pub diagnostics: Vec<SshConfigImportDiagnostic>,
+}
+
 fn same_import_target(left: &Host, right: &Host) -> bool {
     let left_port = if left.port == 0 { 22 } else { left.port };
     let right_port = if right.port == 0 { 22 } else { right.port };

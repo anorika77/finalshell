@@ -8,7 +8,7 @@ use crate::{
     config::{
         AUTH_AGENT, AUTH_KEY, AUTH_KEYBOARD_INTERACTIVE, AUTH_PASSWORD, ConfigError, Host, Store,
     },
-    importer::{FinalShellEntry, ImportPreview, parse_ssh_config},
+    importer::{\n        FinalShellEntry, ImportDuplicate, ImportPreview, SshConfigImportDiagnostic,\n        SshConfigImportPreview, parse_ssh_config,\n    },
     ssh::{SshClient, SshCredentials, SshError, SshOptions},
 };
 
@@ -151,44 +151,106 @@ impl ConnectionManager {
         self.import_entries(preview.selected_entries())
     }
 
-    /// Import OpenSSH client profiles. Existing targets are left untouched;
-    /// passwords are never read from or written to the SSH config.
-    pub fn import_ssh_config(
-        &mut self,
+    /// Build a selectable OpenSSH preview while preserving ProxyJump aliases and diagnostics.
+    pub fn preview_ssh_config(
+        &self,
         text: &str,
         local_user: &str,
-    ) -> Result<Vec<String>, ConnectionError> {
+    ) -> Result<SshConfigImportPreview, ConnectionError> {
         let entries = parse_ssh_config(text, local_user)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
+        let existing = self
+            .store
+            .hosts
+            .iter()
+            .filter(|host| !host.deleted())
+            .cloned()
+            .collect::<Vec<_>>();
+        let aliases = entries
+            .iter()
+            .map(|entry| entry.host.name.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut diagnostics = Vec::new();
+        for entry in &entries {
+            if let Some(jump) = &entry.proxy_jump {
+                let known_in_store = existing
+                    .iter()
+                    .any(|host| host.name.eq_ignore_ascii_case(jump));
+                if !aliases.contains(&jump.to_ascii_lowercase()) && !known_in_store {
+                    diagnostics.push(SshConfigImportDiagnostic {
+                        host_alias: entry.host.name.clone(),
+                        message: format!(
+                            "ProxyJump '{jump}' is not present in this import or saved profiles; this connection will be imported without a jump host"
+                        ),
+                    });
+                }
+            }
+        }
+        let proxy_jumps = entries.iter().map(|entry| entry.proxy_jump.clone()).collect();
+        let rows = entries
+            .into_iter()
+            .map(|entry| FinalShellEntry {
+                host: entry.host,
+                folders: Vec::new(),
+                needs_key: false,
+            })
+            .collect();
+        Ok(SshConfigImportPreview {
+            preview: ImportPreview::new(rows, &existing),
+            proxy_jumps,
+            diagnostics,
+        })
+    }
+
+    /// Apply selected OpenSSH rows and resolve ProxyJump only to selected or already-saved hosts.
+    pub fn apply_ssh_config_preview(
+        &mut self,
+        preview: &SshConfigImportPreview,
+    ) -> Result<Vec<String>, ConnectionError> {
+        if preview.preview.rows.len() != preview.proxy_jumps.len() {
+            return Err(ConnectionError::Config(
+                "OpenSSH preview rows and ProxyJump metadata do not match".into(),
+            ));
+        }
         let previous = self.store.clone();
         let mut imported = Vec::new();
         let mut aliases = BTreeMap::<String, String>::new();
         let mut pending = Vec::<(String, String)>::new();
+        let mut row_ids = vec![None; preview.preview.rows.len()];
 
-        for entry in entries {
-            let host = entry.host;
-            let existing = self
-                .store
-                .hosts
-                .iter()
-                .find(|candidate| {
-                    !candidate.deleted()
-                        && candidate.addr.eq_ignore_ascii_case(&host.addr)
-                        && candidate.port_or_22() == host.port_or_22()
-                        && candidate.user == host.user
-                })
-                .map(|candidate| candidate.id.clone());
-            let id = if let Some(id) = existing {
-                id
+        for (index, row) in preview.preview.rows.iter().enumerate() {
+            let host = &row.entry.host;
+            let existing = self.store.hosts.iter().find(|candidate| {
+                !candidate.deleted()
+                    && candidate.addr.eq_ignore_ascii_case(&host.addr)
+                    && candidate.port_or_22() == host.port_or_22()
+                    && candidate.user == host.user
+            }).map(|candidate| candidate.id.clone());
+
+            let id = if row.selected && row.duplicate_of.is_none() {
+                if let Some(id) = existing {
+                    id
+                } else {
+                    self.store.add(host.clone());
+                    let id = self.store.hosts.last().expect("host just added").id.clone();
+                    imported.push(id.clone());
+                    id
+                }
             } else {
-                self.store.add(host.clone());
-                let id = self.store.hosts.last().expect("host just added").id.clone();
-                imported.push(id.clone());
-                id
+                match &row.duplicate_of {
+                    Some(ImportDuplicate::Existing(id)) => id.clone(),
+                    Some(ImportDuplicate::Earlier(previous_index)) => {
+                        row_ids.get(*previous_index).and_then(Clone::clone).unwrap_or_default()
+                    }
+                    None => String::new(),
+                }
             };
-            aliases.insert(host.name.to_ascii_lowercase(), id.clone());
-            if let Some(jump) = entry.proxy_jump {
-                pending.push((id, jump));
+            if !id.is_empty() {
+                aliases.insert(host.name.to_ascii_lowercase(), id.clone());
+                row_ids[index] = Some(id.clone());
+                if row.selected && let Some(jump) = &preview.proxy_jumps[index] {
+                    pending.push((id, jump.clone()));
+                }
             }
         }
 
@@ -197,10 +259,8 @@ impl ConnectionManager {
                 .get(&alias.to_ascii_lowercase())
                 .cloned()
                 .or_else(|| {
-                    self.store
-                        .hosts
-                        .iter()
-                        .find(|host| host.name.eq_ignore_ascii_case(&alias))
+                    self.store.hosts.iter()
+                        .find(|host| !host.deleted() && host.name.eq_ignore_ascii_case(&alias))
                         .map(|host| host.id.clone())
                 });
             if let Some(jump_id) = jump_id.filter(|jump_id| jump_id != &id)
@@ -219,6 +279,16 @@ impl ConnectionManager {
             return Err(error.into());
         }
         Ok(imported)
+    }
+
+    /// Backward-compatible one-shot OpenSSH import API.
+    pub fn import_ssh_config(
+        &mut self,
+        text: &str,
+        local_user: &str,
+    ) -> Result<Vec<String>, ConnectionError> {
+        let preview = self.preview_ssh_config(text, local_user)?;
+        self.apply_ssh_config_preview(&preview)
     }
 
     /// Import FinalShell's native connection directory without importing encrypted secrets.
