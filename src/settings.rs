@@ -16,6 +16,8 @@ pub const GEO_OFF: &str = "off";
 pub const BACKGROUND_CONTAIN: &str = "contain";
 pub const BACKGROUND_TILE: &str = "tile";
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool { value == &T::default() }
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct Names(pub Vec<String>);
@@ -47,7 +49,7 @@ pub struct Shortcuts {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum Appearance { #[default] System, Light, Dark }
+pub enum Appearance { #[default] #[serde(rename = "")] System, Light, Dark }
 impl Appearance {
     pub fn normal(self) -> Self { self }
 }
@@ -58,8 +60,8 @@ pub enum RightClick { #[default] Menu, Paste, Copy, CopyOrPaste, Ignore }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
-    #[serde(default)] pub language: String,
-    #[serde(default)] pub appearance: Appearance,
+    #[serde(default, skip_serializing_if = "is_default")] pub language: String,
+    #[serde(default, skip_serializing_if = "is_default")] pub appearance: String,
     #[serde(default)] pub sidebar_width: f32,
     #[serde(default)] pub monitor_percent: f32,
     #[serde(default)] pub terminal_percent: f32,
@@ -146,6 +148,9 @@ impl Settings {
     pub fn save(&self, root: impl AsRef<Path>) -> io::Result<()> {
         let path = root.as_ref().join("settings.json");
         atomic_write(&path, &serde_json::to_vec_pretty(self).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?)
+    }
+    pub fn appearance_normal(&self) -> &str {
+        match self.appearance.as_str() { "light" => "light", "dark" => "dark", _ => "system" }
     }
     pub fn term_font_family(&self) -> &str {
         if self.term_font_family.is_empty() { DEFAULT_TERM_FONT_FAMILY } else { &self.term_font_family }
