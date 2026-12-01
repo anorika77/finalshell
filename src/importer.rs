@@ -391,14 +391,11 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
 
     let mut seen = BTreeSet::new();
     out.retain(|entry| seen.insert(entry.host.name.to_ascii_lowercase()));
-    if !parser_notes.is_empty()
-        && let Some(first) = out.first_mut()
-    {
-            if !first.host.notes.is_empty() {
-                first.host.notes.push_str("; ");
-            }
-            first.host.notes.push_str(&parser_notes.join("; "));
+    if !parser_notes.is_empty() && let Some(first) = out.first_mut() {
+        if !first.host.notes.is_empty() {
+            first.host.notes.push_str("; ");
         }
+        first.host.notes.push_str(&parser_notes.join("; "));
     }
     Ok(out)
 }
