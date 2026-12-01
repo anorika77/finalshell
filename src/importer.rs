@@ -54,7 +54,7 @@ const SSH_INCLUDE_DEPTH: usize = 16;
 const SSH_INCLUDE_FILES: usize = 256;
 
 /// Expand Include directives in place, preserving the surrounding Host/Match scope.
-fn expand_ssh_config_file(
+pub(crate) fn expand_ssh_config_file(
     path: &Path,
     depth: usize,
     count: &mut usize,
@@ -1569,5 +1569,33 @@ mod mobaxterm_tests {
         assert!(is_windows_path(r"C:\keys\id_rsa"));
         assert!(is_windows_path(r"\\nas\keys\id_rsa"));
         assert!(!is_windows_path("/home/user/.ssh/id_rsa"));
+    }
+}
+
+#[cfg(test)]
+mod ssh_include_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn expands_glob_includes_and_preserves_host_scope() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("finalshell-ssh-include-{nonce}"));
+        fs::create_dir_all(root.join("config.d")).unwrap();
+        fs::write(root.join("config"), "Host app\\n Include config.d/*.conf\\n ProxyJump bastion\\n").unwrap();
+        fs::write(root.join("config.d/a.conf"), "Host app\\n HostName app.internal\\n").unwrap();
+        fs::write(root.join("config.d/b.conf"), "Host bastion\\n HostName bastion.internal\\n").unwrap();
+        let entries = read_ssh_config(root.join("config"), "local").unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].host.name, "app");
+        assert_eq!(entries[0].host.addr, "app.internal");
+        assert_eq!(entries[0].proxy_jump.as_deref(), Some("bastion"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preserves_proxy_command_as_an_explicit_import_note() {
+        let entries = parse_ssh_config("Host app\\n ProxyCommand nc %h %p\\n", "local").unwrap();
+        assert!(entries[0].host.notes.contains("ProxyCommand was not imported"));
     }
 }
