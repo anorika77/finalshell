@@ -356,10 +356,7 @@ impl ConnectionManager {
     }
 
     /// Preview an Xshell session directory before applying it.
-    pub fn preview_xshell(
-        &self,
-        path: impl AsRef<Path>,
-    ) -> Result<ImportPreview, ConnectionError> {
+    pub fn preview_xshell(&self, path: impl AsRef<Path>) -> Result<ImportPreview, ConnectionError> {
         let entries = crate::importer::read_xshell(path)
             .map_err(|error| ConnectionError::Config(error.to_string()))?;
         Ok(self.preview_import(entries))
