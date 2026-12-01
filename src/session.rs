@@ -182,7 +182,10 @@ impl ConnectionManager {
         for diagnostic in diagnostics {
             preview.diagnostics.push(SshConfigImportDiagnostic {
                 host_alias: String::new(),
-                message: format!("{}:{} [{}] {}", diagnostic.file, diagnostic.line, diagnostic.kind, diagnostic.message),
+                message: format!(
+                    "{}:{} [{}] {}",
+                    diagnostic.file, diagnostic.line, diagnostic.kind, diagnostic.message
+                ),
             });
         }
         Ok(preview)
@@ -192,13 +195,24 @@ impl ConnectionManager {
         &self,
         entries: Vec<crate::importer::SshConfigEntry>,
     ) -> SshConfigImportPreview {
-        let existing = self.store.hosts.iter().filter(|host| !host.deleted()).cloned().collect::<Vec<_>>();
-        let aliases = entries.iter().map(|entry| entry.host.name.to_ascii_lowercase()).collect::<std::collections::BTreeSet<_>>();
+        let existing = self
+            .store
+            .hosts
+            .iter()
+            .filter(|host| !host.deleted())
+            .cloned()
+            .collect::<Vec<_>>();
+        let aliases = entries
+            .iter()
+            .map(|entry| entry.host.name.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>();
         let mut diagnostics = Vec::new();
         for entry in &entries {
             if let Some(jump) = &entry.proxy_jump {
                 let known = aliases.contains(&jump.to_ascii_lowercase())
-                    || existing.iter().any(|host| host.name.eq_ignore_ascii_case(jump));
+                    || existing
+                        .iter()
+                        .any(|host| host.name.eq_ignore_ascii_case(jump));
                 if !known {
                     diagnostics.push(SshConfigImportDiagnostic {
                         host_alias: entry.host.name.clone(),
@@ -217,10 +231,19 @@ impl ConnectionManager {
             .iter()
             .map(|entry| entry.proxy_jump.clone())
             .collect();
-        let rows = entries.into_iter().map(|entry| FinalShellEntry {
-            host: entry.host, folders: Vec::new(), needs_key: false,
-        }).collect();
-        SshConfigImportPreview { preview: ImportPreview::new(rows, &existing), proxy_jumps, diagnostics }
+        let rows = entries
+            .into_iter()
+            .map(|entry| FinalShellEntry {
+                host: entry.host,
+                folders: Vec::new(),
+                needs_key: false,
+            })
+            .collect();
+        SshConfigImportPreview {
+            preview: ImportPreview::new(rows, &existing),
+            proxy_jumps,
+            diagnostics,
+        }
     }
 
     /// Apply selected OpenSSH rows and resolve ProxyJump only to selected or already-saved hosts.
@@ -241,12 +264,17 @@ impl ConnectionManager {
 
         for (index, row) in preview.preview.rows.iter().enumerate() {
             let host = &row.entry.host;
-            let existing = self.store.hosts.iter().find(|candidate| {
-                !candidate.deleted()
-                    && candidate.addr.eq_ignore_ascii_case(&host.addr)
-                    && candidate.port_or_22() == host.port_or_22()
-                    && candidate.user == host.user
-            }).map(|candidate| candidate.id.clone());
+            let existing = self
+                .store
+                .hosts
+                .iter()
+                .find(|candidate| {
+                    !candidate.deleted()
+                        && candidate.addr.eq_ignore_ascii_case(&host.addr)
+                        && candidate.port_or_22() == host.port_or_22()
+                        && candidate.user == host.user
+                })
+                .map(|candidate| candidate.id.clone());
 
             let id = if row.selected && row.duplicate_of.is_none() {
                 if let Some(id) = existing {
@@ -260,16 +288,19 @@ impl ConnectionManager {
             } else {
                 match &row.duplicate_of {
                     Some(ImportDuplicate::Existing(id)) => id.clone(),
-                    Some(ImportDuplicate::Earlier(previous_index)) => {
-                        row_ids.get(*previous_index).and_then(Clone::clone).unwrap_or_default()
-                    }
+                    Some(ImportDuplicate::Earlier(previous_index)) => row_ids
+                        .get(*previous_index)
+                        .and_then(Clone::clone)
+                        .unwrap_or_default(),
                     None => String::new(),
                 }
             };
             if !id.is_empty() {
                 aliases.insert(host.name.to_ascii_lowercase(), id.clone());
                 row_ids[index] = Some(id.clone());
-                if row.selected && let Some(jump) = &preview.proxy_jumps[index] {
+                if row.selected
+                    && let Some(jump) = &preview.proxy_jumps[index]
+                {
                     pending.push((id, jump.clone()));
                 }
             }
@@ -280,7 +311,9 @@ impl ConnectionManager {
                 .get(&alias.to_ascii_lowercase())
                 .cloned()
                 .or_else(|| {
-                    self.store.hosts.iter()
+                    self.store
+                        .hosts
+                        .iter()
                         .find(|host| !host.deleted() && host.name.eq_ignore_ascii_case(&alias))
                         .map(|host| host.id.clone())
                 });

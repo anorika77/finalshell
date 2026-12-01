@@ -32,7 +32,9 @@ pub fn read_ssh_config(
     let mut entries = parse_ssh_config(&text, local_user)?;
     for diagnostic in diagnostics {
         if let Some(entry) = entries.first_mut() {
-            if !entry.host.notes.is_empty() { entry.host.notes.push('\n'); }
+            if !entry.host.notes.is_empty() {
+                entry.host.notes.push('\n');
+            }
             entry.host.notes.push_str(&format!(
                 "{}:{} [{}] {}",
                 diagnostic.file, diagnostic.line, diagnostic.kind, diagnostic.message
@@ -62,15 +64,16 @@ pub(crate) fn expand_ssh_config_file(
 ) -> Result<String, ImportError> {
     if depth > SSH_INCLUDE_DEPTH || *count >= SSH_INCLUDE_FILES {
         diagnostics.push(SshConfigReadDiagnostic {
-            file: path.display().to_string(), line: 0,
+            file: path.display().to_string(),
+            line: 0,
             kind: "ssh-include-limit".into(),
             message: "OpenSSH Include depth/file limit reached".into(),
         });
         return Ok(String::new());
     }
     *count += 1;
-    let text = fs::read_to_string(path)
-        .map_err(|e| ImportError(format!("{}: {e}", path.display())))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| ImportError(format!("{}: {e}", path.display())))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut output = String::new();
     for (index, raw) in text.lines().enumerate() {
@@ -78,30 +81,46 @@ pub(crate) fn expand_ssh_config_file(
             Ok(value) => value,
             Err(error) => {
                 diagnostics.push(SshConfigReadDiagnostic {
-                    file: path.display().to_string(), line: index + 1,
-                    kind: "ssh-line".into(), message: error,
+                    file: path.display().to_string(),
+                    line: index + 1,
+                    kind: "ssh-line".into(),
+                    message: error,
                 });
-                output.push_str(raw); output.push('\n'); continue;
+                output.push_str(raw);
+                output.push('\n');
+                continue;
             }
         };
         if key != "include" {
-            output.push_str(raw); output.push('\n'); continue;
+            output.push_str(raw);
+            output.push('\n');
+            continue;
         }
         for arg in args {
             let expanded = if arg == "~" {
-                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(PathBuf::from).unwrap_or_default()
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_default()
             } else if let Some(rest) = arg.strip_prefix("~/").or_else(|| arg.strip_prefix(r"~\")) {
-                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(PathBuf::from).unwrap_or_default().join(rest)
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(PathBuf::from)
+                    .unwrap_or_default()
+                    .join(rest)
             } else {
                 PathBuf::from(&arg)
             };
-            let pattern = if expanded.is_absolute() { expanded } else { base.join(expanded) };
+            let pattern = if expanded.is_absolute() {
+                expanded
+            } else {
+                base.join(expanded)
+            };
             let matches = ssh_config_glob(&pattern);
             if matches.is_empty() {
                 diagnostics.push(SshConfigReadDiagnostic {
-                    file: path.display().to_string(), line: index + 1,
+                    file: path.display().to_string(),
+                    line: index + 1,
                     kind: "ssh-include-missing".into(),
                     message: format!("Include pattern matched no files: {arg}"),
                 });
@@ -109,7 +128,8 @@ pub(crate) fn expand_ssh_config_file(
             for child in matches {
                 if depth >= SSH_INCLUDE_DEPTH || *count >= SSH_INCLUDE_FILES {
                     diagnostics.push(SshConfigReadDiagnostic {
-                        file: path.display().to_string(), line: index + 1,
+                        file: path.display().to_string(),
+                        line: index + 1,
                         kind: "ssh-include-limit".into(),
                         message: "OpenSSH Include depth/file limit reached".into(),
                     });
@@ -122,8 +142,10 @@ pub(crate) fn expand_ssh_config_file(
                         output.push_str("__ssh_include_end__\\n");
                     }
                     Err(error) => diagnostics.push(SshConfigReadDiagnostic {
-                        file: child.display().to_string(), line: 0,
-                        kind: "ssh-include-read".into(), message: error.to_string(),
+                        file: child.display().to_string(),
+                        line: 0,
+                        kind: "ssh-include-read".into(),
+                        message: error.to_string(),
                     }),
                 }
             }
@@ -141,17 +163,28 @@ fn ssh_config_glob(pattern: &Path) -> Vec<PathBuf> {
     for component in pattern.components() {
         match component {
             Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => for path in &mut paths { path.push(".."); },
+            Component::ParentDir => {
+                for path in &mut paths {
+                    path.push("..");
+                }
+            }
             Component::Normal(part) => {
                 let part = part.to_string_lossy().into_owned();
                 if part.contains('*') || part.contains('?') {
                     let mut next = Vec::new();
                     for parent in &paths {
-                        let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+                        let dir = if parent.as_os_str().is_empty() {
+                            Path::new(".")
+                        } else {
+                            parent
+                        };
                         if let Ok(items) = fs::read_dir(dir) {
                             for item in items.flatten() {
                                 let name = item.file_name().to_string_lossy().into_owned();
-                                if glob_match(&part.to_ascii_lowercase(), &name.to_ascii_lowercase()) {
+                                if glob_match(
+                                    &part.to_ascii_lowercase(),
+                                    &name.to_ascii_lowercase(),
+                                ) {
                                     next.push(parent.join(name));
                                 }
                             }
@@ -159,7 +192,9 @@ fn ssh_config_glob(pattern: &Path) -> Vec<PathBuf> {
                     }
                     paths = next;
                 } else {
-                    for path in &mut paths { path.push(&part); }
+                    for path in &mut paths {
+                        path.push(&part);
+                    }
                 }
             }
             _ => {}
@@ -257,10 +292,14 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
                 "identityfile" if settings.identity.is_none() => {
                     settings.identity = Some(value.clone());
                 }
-                "proxyjump" if settings.proxy_jump.is_none() && settings.proxy_command.is_none() => {
+                "proxyjump"
+                    if settings.proxy_jump.is_none() && settings.proxy_command.is_none() =>
+                {
                     settings.proxy_jump = Some(value.clone());
                 }
-                "proxycommand" if settings.proxy_jump.is_none() && settings.proxy_command.is_none() => {
+                "proxycommand"
+                    if settings.proxy_jump.is_none() && settings.proxy_command.is_none() =>
+                {
                     settings.proxy_command = Some(value.clone());
                 }
                 _ => {}
@@ -298,7 +337,10 @@ pub fn parse_ssh_config(text: &str, local_user: &str) -> Result<Vec<SshConfigEnt
             .filter(|value| !value.eq_ignore_ascii_case("none"))
             .map(|value| value.split(',').next_back().unwrap_or("").trim().to_owned())
             .filter(|value| !value.is_empty());
-        if let Some(command) = settings.proxy_command.filter(|value| !value.eq_ignore_ascii_case("none")) {
+        if let Some(command) = settings
+            .proxy_command
+            .filter(|value| !value.eq_ignore_ascii_case("none"))
+        {
             host.notes = format!("ProxyCommand was not imported: {command}");
         }
         out.push(SshConfigEntry { host, proxy_jump });
@@ -1593,12 +1635,27 @@ mod ssh_include_tests {
 
     #[test]
     fn expands_glob_includes_and_preserves_host_scope() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!("finalshell-ssh-include-{nonce}"));
         fs::create_dir_all(root.join("config.d")).unwrap();
-        fs::write(root.join("config"), "Host app\n Include config.d/*.conf\n ProxyJump bastion\n").unwrap();
-        fs::write(root.join("config.d/a.conf"), "Host app\n HostName app.internal\n").unwrap();
-        fs::write(root.join("config.d/b.conf"), "Host bastion\n HostName bastion.internal\n").unwrap();
+        fs::write(
+            root.join("config"),
+            "Host app\n Include config.d/*.conf\n ProxyJump bastion\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("config.d/a.conf"),
+            "Host app\n HostName app.internal\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("config.d/b.conf"),
+            "Host bastion\n HostName bastion.internal\n",
+        )
+        .unwrap();
         let entries = read_ssh_config(root.join("config"), "local").unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].host.name, "app");
@@ -1610,6 +1667,11 @@ mod ssh_include_tests {
     #[test]
     fn preserves_proxy_command_as_an_explicit_import_note() {
         let entries = parse_ssh_config("Host app\n ProxyCommand nc %h %p\n", "local").unwrap();
-        assert!(entries[0].host.notes.contains("ProxyCommand was not imported"));
+        assert!(
+            entries[0]
+                .host
+                .notes
+                .contains("ProxyCommand was not imported")
+        );
     }
 }
