@@ -34,10 +34,10 @@ impl<B:SecretBackend> KeyStore<B>{
  }
  pub fn put(&self,id:&str,secret:&Secret)->Result<(),KeyStoreError>{
   let payload=serde_json::to_vec(secret).map_err(|e|KeyStoreError::Backend(e.to_string()))?;
-  let parts=payload.len().div_ceil(CHUNK_SIZE);if parts==0||parts>MAX_PARTS{return Err(KeyStoreError::TooLarge)}
+  let mut chunks:Vec<&[u8]>=Vec::new();let mut at=0usize;while at<payload.len(){let mut end=(at+CHUNK_SIZE).min(payload.len());while end>at&&!std::str::from_utf8(&payload[at..end]).is_ok(){end-=1;}if end==at{return Err(KeyStoreError::Incomplete)}chunks.push(&payload[at..end]);at=end;}let parts=chunks.len();if parts==0||parts>MAX_PARTS{return Err(KeyStoreError::TooLarge)}
   let old=self.read_manifest(id)?;let generation=format!("{:x}-{:x}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),GENERATION.fetch_add(1,Ordering::Relaxed));
   let digest=format!("{:x}",Sha256::digest(&payload));
-  for (n,chunk) in payload.chunks(CHUNK_SIZE).enumerate(){
+  for (n,chunk) in chunks.iter().enumerate(){
    if let Err(e)=self.backend.set(&Self::part_key(id,&generation,n),&String::from_utf8_lossy(chunk)){
     for i in 0..n{let _=self.backend.delete(&Self::part_key(id,&generation,i));}
     return Err(KeyStoreError::Backend(e))
@@ -55,7 +55,7 @@ impl<B:SecretBackend> KeyStore<B>{
   let m=self.read_manifest(id)?.ok_or(KeyStoreError::NotFound)?;let mut payload=Vec::new();
   for i in 0..m.parts{
    let v=self.backend.get(&Self::part_key(id,&m.generation,i)).map_err(KeyStoreError::Backend)?.ok_or(KeyStoreError::Incomplete)?;
-   if v.len()>CHUNK_SIZE||(i+1<m.parts&&v.len()!=CHUNK_SIZE){return Err(KeyStoreError::Incomplete)}
+   if v.len()>CHUNK_SIZE{return Err(KeyStoreError::Incomplete)}
    payload.extend_from_slice(v.as_bytes());
   }
   if format!("{:x}",Sha256::digest(&payload))!=m.digest{return Err(KeyStoreError::Incomplete)}
