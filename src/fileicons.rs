@@ -29,6 +29,7 @@ struct FontDefinition{id:Option<String>,src:Option<Vec<FontSource>>,size:Option<
 #[derive(Debug,Clone,Deserialize)]
 struct FontSource{path:Option<String>,format:Option<String>}
 #[derive(Debug,Clone,Deserialize)]
+#[serde(rename_all="camelCase")]
 struct ThemeDocument{#[serde(default)]icon_definitions:BTreeMap<String,IconDefinition>,#[serde(default)]fonts:Vec<FontDefinition>,#[serde(flatten)]associations:Associations,light:Option<Associations>}
 #[derive(Debug,Clone)]
 pub enum IconContent{Image(Arc<Vec<u8>>),Glyph{character:char,font_id:String,color:Option<String>,scale:Option<f32>,font_data:Option<Arc<Vec<u8>>>,font_format:Option<String>}}
