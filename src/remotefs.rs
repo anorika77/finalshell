@@ -147,7 +147,6 @@ pub async fn save_text(client:&SftpClient,path:&str,data:&[u8])->Result<(),SftpE
     let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let tmp=remote_join(parent,&format!(".{base}.finallyshell-{nonce:x}.tmp"));
     client.write_file(&tmp,data).await?;
-    if client.metadata(path).await.is_ok(){client.remove_file(path).await?;}
     if let Err(e)=client.rename(&tmp,path).await {let _=client.remove_file(&tmp).await;return Err(e)}
     Ok(())
 }
