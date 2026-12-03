@@ -150,3 +150,73 @@ pub async fn save_text(client:&SftpClient,path:&str,data:&[u8])->Result<(),SftpE
     if let Err(e)=client.rename(&tmp,path).await {let _=client.remove_file(&tmp).await;return Err(e)}
     Ok(())
 }
+
+/// A local selection packed as a gzip-compressed tar stream.
+pub fn write_archive(paths:&[PathBuf])->Result<Vec<u8>,SftpError>{
+    use flate2::{write::GzEncoder,Compression};
+    use std::io::Cursor;
+    if paths.is_empty(){return Err(SftpError::Protocol("nothing to archive".into()))}
+    let encoder=GzEncoder::new(Vec::new(),Compression::fast());
+    let mut builder=tar::Builder::new(encoder);
+    for p in paths{
+        let name=p.file_name().ok_or_else(||SftpError::Protocol(format!("invalid archive path: {}",p.display())))?;
+        builder.append_path_with_name(p,name).map_err(SftpError::Io)?;
+    }
+    let encoder=builder.into_inner().map_err(SftpError::Io)?;
+    encoder.finish().map_err(SftpError::Io)
+}
+
+/// Extracts a gzip tar archive without permitting paths to escape the destination.
+/// The tar crate's unpack_in applies path and symlink containment checks.
+pub fn extract_archive(data:&[u8],destination:&Path)->Result<(),SftpError>{
+    use flate2::read::GzDecoder;
+    let decoder=GzDecoder::new(std::io::Cursor::new(data));
+    let mut archive=tar::Archive::new(decoder);
+    std::fs::create_dir_all(destination)?;
+    archive.unpack(destination).map_err(SftpError::Io)
+}
+
+fn shell_quote(value:&str)->String{
+    format!("'{}'",value.replace("'","'\\''"))
+}
+
+/// Uploads a selection through one SSH exec channel instead of issuing
+/// an SFTP round trip for every small file.
+pub async fn upload_archive(client:&SftpClient,paths:&[PathBuf],remote_dir:&str)->Result<u64,SftpError>{
+    let data=write_archive(paths)?;
+    let command=format!("mkdir -p -- {} && cd {} && tar -xzof -",shell_quote(remote_dir),shell_quote(remote_dir));
+    let size=data.len() as u64;
+    let output=client.exec_script(&command,&data,std::time::Duration::from_secs(1800),1024*1024).await?;
+    if output.exit_status!=Some(0){
+        return Err(SftpError::Protocol(String::from_utf8_lossy(&output.stderr).trim().to_string().if_empty("remote tar extraction failed")));
+    }
+    Ok(size)
+}
+
+/// Downloads several sibling remote entries in one tar stream. The returned
+/// archive is bounded to 128 MiB to keep the buffered SSH execution safe.
+pub async fn download_archive(client:&SftpClient,paths:&[String],local_dir:&Path)->Result<PathBuf,SftpError>{
+    use std::path::Path;
+    if paths.is_empty(){return Err(SftpError::Protocol("nothing to transfer".into()))}
+    let parent=Path::new(&paths[0]).parent().and_then(Path::to_str).unwrap_or("/");
+    let mut names=Vec::with_capacity(paths.len());
+    for p in paths{
+        let pp=Path::new(p).parent().and_then(Path::to_str).unwrap_or("/");
+        if pp!=parent{return Err(SftpError::Protocol(format!("{p} is not in {parent}")))}
+        let name=Path::new(p).file_name().and_then(|s|s.to_str()).ok_or_else(||SftpError::Protocol("invalid remote file name".into()))?;
+        if !valid_name(name){return Err(SftpError::Protocol("invalid remote file name".into()))}
+        names.push(name.to_owned());
+    }
+    let args=names.iter().map(|n|shell_quote(n)).collect::<Vec<_>>().join(" ");
+    let command=format!("cd {} && COPYFILE_DISABLE=1 tar -czf - -- {}",shell_quote(parent),args);
+    let output=client.exec_script(&command,&[],std::time::Duration::from_secs(1800),128*1024*1024).await?;
+    if output.exit_status!=Some(0){
+        return Err(SftpError::Protocol(String::from_utf8_lossy(&output.stderr).trim().to_string().if_empty("remote tar download failed")));
+    }
+    std::fs::create_dir_all(local_dir)?;
+    extract_archive(&output.stdout,local_dir)?;
+    Ok(local_dir.join(&names[0]))
+}
+
+trait EmptyFallback{fn if_empty(self,fallback:&str)->String;}
+impl EmptyFallback for String{fn if_empty(self,fallback:&str)->String{if self.is_empty(){fallback.into()}else{self}}}

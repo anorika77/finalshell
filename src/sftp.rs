@@ -228,6 +228,16 @@ impl SftpClient {
             .map_err(|error| SftpError::Protocol(error.to_string()))
     }
 
+    pub async fn exec_script(
+        &self,
+        command: &str,
+        input: &[u8],
+        timeout: std::time::Duration,
+        output_limit: usize,
+    ) -> Result<crate::monitor::ExecOutput, SftpError> {
+        self.ssh.exec_script(command, input, timeout, output_limit).await.map_err(SftpError::Ssh)
+    }
+
     pub async fn close(self) -> Result<(), SftpError> {
         self.session
             .close()
