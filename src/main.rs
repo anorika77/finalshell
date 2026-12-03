@@ -1,3 +1,4 @@
+pub mod key_manager;
 pub mod remotefs;
 pub mod keystore;
 pub mod geo;

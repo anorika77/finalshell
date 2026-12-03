@@ -99,6 +99,10 @@ pub enum SshCredentials {
         path: PathBuf,
         passphrase: Option<String>,
     },
+    PrivateKeyData {
+        data: Vec<u8>,
+        passphrase: Option<String>,
+    },
     KeyboardInteractive,
 }
 
@@ -451,6 +455,15 @@ impl SshClient {
                         )
                         .await?
                         .success()
+                }
+                (AUTH_KEY, SshCredentials::PrivateKeyData { data, passphrase }) => {
+                    let pem = std::str::from_utf8(&data)
+                        .map_err(|e| SshError::Proxy(format!("private key is not UTF-8 PEM: {e}")))?;
+                    let key = keys::decode_secret_key(pem, passphrase.as_deref())
+                        .map_err(SshError::KeyFile)?;
+                    let hash = handle.best_supported_rsa_hash().await?.flatten();
+                    handle.authenticate_publickey(host.user.clone(),
+                        PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await?.success()
                 }
                 (AUTH_AGENT, _) => authenticate_agent(&mut handle, &host.user).await?.success(),
                 (AUTH_KEYBOARD_INTERACTIVE, SshCredentials::KeyboardInteractive) => {
