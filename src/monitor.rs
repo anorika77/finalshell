@@ -40,11 +40,14 @@ m end
 const NETWORK_SCRIPT: &str = r#"export LC_ALL=C
 m() { echo "---FINALLYSHELL:$1---"; }
 m uname; uname -s
-if command -v ss >/dev/null 2>&1; then m ss; ss -tunapH 2>/dev/null; else
+if command -v ss >/dev/null 2>&1; then m uid; id -u 2>/dev/null
+m ss; ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null; else
 m tcp; cat /proc/net/tcp 2>/dev/null
 m tcp6; cat /proc/net/tcp6 2>/dev/null
 m udp; cat /proc/net/udp 2>/dev/null
 m udp6; cat /proc/net/udp6 2>/dev/null
+m fd; ls -l /proc/[0-9]*/fd/ 2>/dev/null | grep -E ':$|socket:'
+m stat; cat /proc/[0-9]*/stat 2>/dev/null
 fi
 m end
 "#;
@@ -102,11 +105,23 @@ pub struct ProcessInfo {
 pub struct SocketInfo {
     pub protocol: String, pub local: String, pub remote: String, pub state: String,
     pub pid: Option<u32>, pub process: String,
+    pub sent: u64, pub received: u64, pub send_rate: f64, pub recv_rate: f64, pub has_bytes: bool,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NetworkSnapshot { pub sockets: Vec<SocketInfo>, pub root: bool, pub from_proc: bool, pub unknown_processes: usize }
+pub struct NetworkGroup {
+    pub listen: bool, pub protocol: String, pub local: String, pub pid: Option<u32>,
+    pub process: String, pub connections: Vec<usize>, pub remote_ips: usize,
+    pub sent: u64, pub received: u64,
+}
+#[derive(Debug, Clone, Default)]
+pub struct NetworkCollector {
+    previous: HashMap<(String,String,String),(u64,u64)>,
+    previous_at: Option<std::time::Instant>,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TraceHop { pub ttl: u8, pub ip: Option<String>, pub rtts_ms: Vec<u64> }
+pub struct NetworkSnapshot { pub sockets: Vec<SocketInfo>, pub groups: Vec<NetworkGroup>, pub root: bool, pub from_proc: bool, pub unknown_processes: usize }
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TraceHop { pub ttl: u8, pub ip: Option<String>, pub host: String, pub asn: String, pub location: Vec<String>, pub rtts_ms: Vec<u64> }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TraceResult { pub tool: String, pub no_next_trace: bool, pub hops: Vec<TraceHop>, pub complete: bool, pub error: Option<String> }
 
@@ -219,13 +234,38 @@ impl SshClient {
         let ps=s.get("ps").ok_or(MonitorError::OutputFormat)?;
         Ok(ps.lines().filter_map(parse_process_line).collect())
     }
-    pub async fn list_network_sockets(&self,timeout:Duration)->Result<NetworkSnapshot,MonitorError>{
+    pub async fn list_network_sockets(&self,timeout:Duration)->Result<NetworkSnapshot,MonitorError>{ self.list_network_sockets_with(&mut NetworkCollector::default(),timeout).await }
+    pub async fn list_network_sockets_with(&self,collector:&mut NetworkCollector,timeout:Duration)->Result<NetworkSnapshot,MonitorError>{
         let out=self.exec_script("sh -s",NETWORK_SCRIPT.as_bytes(),timeout,16*1024*1024).await?;
         let s=sections(&out.stdout_text());if s.get("uname").map(|x|x.trim())!=Some("Linux"){return Err(MonitorError::NotLinux)}
         let mut snap=NetworkSnapshot::default();
+        snap.root=s.get("uid").map(|x|x.trim()=="0").unwrap_or(false);
         if let Some(ss)=s.get("ss"){for line in ss.lines(){if let Some(sock)=parse_ss_line(line){snap.sockets.push(sock)}}}
-        else {snap.from_proc=true;for (proto,key) in [("tcp","tcp"),("tcp6","tcp6"),("udp","udp"),("udp6","udp6")]{if let Some(raw)=s.get(key){snap.sockets.extend(parse_proc_sockets(raw,proto.starts_with("tcp")));}}}
-        snap.unknown_processes=snap.sockets.iter().filter(|x|x.pid.is_none()&&x.state!="TIME-WAIT").count();Ok(snap)
+        else {
+            snap.from_proc=true;
+            let owners=parse_socket_links(s.get("fd").map(String::as_str).unwrap_or(""));
+            let names=parse_proc_names(s.get("stat").map(String::as_str).unwrap_or(""));
+            for (proto,key) in [("tcp","tcp"),("tcp6","tcp6"),("udp","udp"),("udp6","udp6")] {
+                if let Some(raw)=s.get(key){for (mut sock,inode) in parse_proc_sockets(raw,proto.starts_with("tcp")) {
+                    if let Some(pid)=owners.get(&inode){sock.pid=Some(*pid);sock.process=names.get(pid).cloned().unwrap_or_default();}
+                    snap.sockets.push(sock);
+                }}
+            }
+        }
+        let now=std::time::Instant::now();
+        let elapsed=collector.previous_at.map(|p|now.saturating_duration_since(p).as_secs_f64()).unwrap_or(0.0);
+        let mut previous=HashMap::new();
+        for sock in &mut snap.sockets { if sock.has_bytes {
+            let key=(sock.protocol.clone(),sock.local.clone(),sock.remote.clone());
+            if let Some((sent,received))=collector.previous.get(&key) { if elapsed>0.0 {
+                if sock.sent>=*sent {sock.send_rate=(sock.sent-*sent) as f64/elapsed;}
+                if sock.received>=*received {sock.recv_rate=(sock.received-*received) as f64/elapsed;}
+            }}
+            previous.insert(key,(sock.sent,sock.received));
+        }}
+        collector.previous=previous;collector.previous_at=Some(now);
+        snap.unknown_processes=snap.sockets.iter().filter(|x|x.pid.is_none()&&x.state!="TIME-WAIT").count();
+        snap.groups=group_sockets(&snap.sockets);Ok(snap)
     }
     pub async fn trace_route(&self,target:&str,timeout:Duration)->Result<TraceResult,MonitorError>{
         if !valid_trace_target(target){return Err(MonitorError::InvalidTarget)}
@@ -241,7 +281,9 @@ echo "---FINALLYSHELL:none---"
         for line in text.lines(){
             if let Some(t)=line.strip_prefix("---FINALLYSHELL:tool---"){result.tool=t.to_owned();continue}
             if line.trim()=="---FINALLYSHELL:none---"{return Err(MonitorError::NoTraceTool)}
-            if let Some(h)=parse_trace_hop(line){if let Some(old)=result.hops.iter_mut().find(|x|x.ttl==h.ttl){old.ip=h.ip;old.rtts_ms.extend(h.rtts_ms)}else{result.hops.push(h)}}
+            if result.tool=="nexttrace" {
+                if let Some(h)=parse_nexttrace_line(line){merge_trace_hop(&mut result.hops,h);}
+            } else if let Some(h)=parse_trace_hop(line){merge_trace_hop(&mut result.hops,h);}
         }
         result.complete=true;if !out.succeeded()&&!result.hops.is_empty(){result.error=Some(out.stderr_text())}
         Ok(result)
@@ -255,21 +297,61 @@ fn parse_process_line(line:&str)->Option<ProcessInfo>{
         cpu_percent:f[4].parse().unwrap_or(0.0),state:f[5].chars().next(),name:f.last()?.to_string(),args:f[6..].join(" ")})
 }
 fn parse_ss_line(line:&str)->Option<SocketInfo>{
-    let f:Vec<_>=line.split_whitespace().collect();if f.len()<5{return None}
+    let f:Vec<_>=line.split_whitespace().collect();if f.len()<6{return None}
     let proto=if f[0].starts_with("tcp"){"tcp"}else if f[0].starts_with("udp"){"udp"}else{return None};
-    let state=f[1].to_owned();let local=f[4].to_owned();let remote=f[5.min(f.len()-1)].to_owned();
+    let state=f[1].to_owned();let local=f[4].to_owned();let remote=f[5].to_owned();
     let mut pid=None;let mut process=String::new();
-    if let Some(i)=line.find("pid="){let v=&line[i+4..];let n:String=v.chars().take_while(|c|c.is_ascii_digit()).collect();pid=n.parse().ok();}
-    if let Some(i)=line.find("users:((\""){let v=&line[i+9..];process=v.split('"').next().unwrap_or("").to_owned();}
-    Some(SocketInfo{protocol:proto.to_owned(),local,remote,state,pid,process})
+    if let Some(i)=line.find("users:(("){let v=&line[i+9..];process=v.split('"').next().unwrap_or("").replace("\\\\","\\");
+        if let Some(p)=v.find("pid="){let n:String=v[p+4..].chars().take_while(|c|c.is_ascii_digit()).collect();pid=n.parse().ok();}}
+    let mut sock=SocketInfo{protocol:proto.into(),local,remote,state,pid,process,..Default::default()};
+    parse_ss_info(&mut sock,line);Some(sock)
 }
-fn parse_proc_sockets(raw:&str,tcp:bool)->Vec<SocketInfo>{
+fn parse_ss_info(s:&mut SocketInfo,line:&str){
+    if s.protocol!="tcp"||s.state=="LISTEN"{return}
+    for field in line.split_whitespace(){if let Some((k,v))=field.split_once(':'){if let Ok(n)=v.parse::<u64>(){match k{
+        "bytes_acked"=>{s.sent=n.saturating_sub(u64::from(n>0));s.has_bytes=true},
+        "bytes_sent"=>{if !s.has_bytes{s.sent=n;s.has_bytes=true}},
+        "bytes_received"=>s.received=n,_=>{}
+    }}}}
+}
+fn parse_proc_sockets(raw:&str,tcp:bool)->Vec<(SocketInfo,u64)>{
     raw.lines().skip(1).filter_map(|l|{
-        let f:Vec<_>=l.split_whitespace().collect();if f.len()<4{return None}
+        let f:Vec<_>=l.split_whitespace().collect();if f.len()<10{return None}
         let local=decode_proc_endpoint(f[1])?;let remote=decode_proc_endpoint(f[2])?;
-        let state=match f[3]{"0A"=>"LISTEN","01"=>"ESTAB","06"=>"TIME-WAIT","07"=>"CLOSE","0C"=>"NEW-SYN-RECV",_=>"UNKNOWN"};
-        Some(SocketInfo{protocol:if tcp{"tcp"}else{"udp"}.into(),local,remote,state:state.into(),pid:None,process:String::new()})
+        let state=if tcp {match f[3]{"01"=>"ESTAB","02"=>"SYN-SENT","03"=>"SYN-RECV","04"=>"FIN-WAIT-1","05"=>"FIN-WAIT-2","06"=>"TIME-WAIT","07"=>"CLOSE","08"=>"CLOSE-WAIT","09"=>"LAST-ACK","0A"=>"LISTEN","0B"=>"CLOSING",_=>"UNKNOWN"}} else if f[3]=="01"{"ESTAB"}else{"UNCONN"};
+        let inode=f[9].parse::<u64>().ok()?;
+        Some((SocketInfo{protocol:if tcp{"tcp"}else{"udp"}.into(),local,remote,state:state.into(),..Default::default()},inode))
     }).collect()
+}
+fn parse_socket_links(raw:&str)->HashMap<u64,u32>{
+    let mut out=HashMap::new();let mut pid=0u32;
+    for line in raw.lines(){let line=line.trim();
+        if line.starts_with("/proc/")&&line.ends_with(':'){pid=line.trim_start_matches("/proc/").split('/').next().and_then(|x|x.parse().ok()).unwrap_or(0);continue}
+        if let Some(i)=line.find("socket:["){if pid>0 {let n=line[i+8..].split(']').next().and_then(|x|x.parse::<u64>().ok());if let Some(inode)=n{out.entry(inode).and_modify(|p:&mut u32|*p=(*p).min(pid)).or_insert(pid);}}}
+    }out
+}
+fn parse_proc_names(raw:&str)->HashMap<u32,String>{
+    let mut out=HashMap::new();for line in raw.lines(){let Some(i)=line.find(" (") else{continue};let pid=line[..i].trim().parse::<u32>().ok();let Some(pid)=pid else{continue};
+        if let Some(end)=line.rfind(')'){out.insert(pid,line[i+2..end].to_owned());}}
+    out
+}
+fn group_sockets(socks:&[SocketInfo])->Vec<NetworkGroup>{
+    let mut groups=Vec::<NetworkGroup>::new();let mut listeners:HashMap<(String,u16),Vec<usize>>=HashMap::new();
+    for (idx,s) in socks.iter().enumerate(){if s.state=="LISTEN"||(s.protocol=="udp"&&(s.remote.is_empty()||s.remote=="0.0.0.0:0"||s.remote=="[::]:0")){
+        let port=s.local.rsplit(':').next().unwrap_or("").parse::<u16>().unwrap_or(0);
+        let i=groups.len();groups.push(NetworkGroup{listen:true,protocol:s.protocol.clone(),local:s.local.clone(),pid:s.pid,process:s.process.clone(),..Default::default()});
+        listeners.entry((s.protocol.clone(),port)).or_default().push(i);let _=idx;
+    }}
+    let mut by_pid=HashMap::<Option<u32>,usize>::new();
+    for (idx,s) in socks.iter().enumerate(){if s.state=="LISTEN"{continue}
+        let port=s.local.rsplit(':').next().unwrap_or("").parse::<u16>().unwrap_or(0);
+        let listener=if s.protocol=="tcp"{listeners.get(&(s.protocol.clone(),port)).and_then(|xs|xs.first()).copied()}else{None};
+        let gi=listener.unwrap_or_else(||*by_pid.entry(s.pid).or_insert_with(||{let i=groups.len();groups.push(NetworkGroup{protocol:s.protocol.clone(),pid:s.pid,process:s.process.clone(),..Default::default()});i}));
+        groups[gi].connections.push(idx);groups[gi].sent=groups[gi].sent.saturating_add(s.sent);groups[gi].received=groups[gi].received.saturating_add(s.received);
+    }
+    for g in &mut groups {let mut ips=HashSet::new();for &i in &g.connections {let remote=&socks[i].remote;let host=remote.rsplit_once(':').map(|x|x.0).unwrap_or(remote);ips.insert(host.to_owned());}g.remote_ips=ips.len();}
+    groups.sort_by(|a,b|match (a.listen,b.listen){(true,false)=>std::cmp::Ordering::Less,(false,true)=>std::cmp::Ordering::Greater,_ if a.listen=>a.local.cmp(&b.local).then(a.protocol.cmp(&b.protocol)).then(a.pid.cmp(&b.pid)),_=>a.pid.cmp(&b.pid)});
+    groups
 }
 fn decode_proc_endpoint(s:&str)->Option<String>{
     let (addr,port)=s.split_once(':')?;let port=u16::from_str_radix(port,16).ok()?;
@@ -277,12 +359,25 @@ fn decode_proc_endpoint(s:&str)->Option<String>{
     else if addr.len()==32 {let mut b=[0u8;16];for i in 0..4{let n=u32::from_str_radix(&addr[i*8..i*8+8],16).ok()?.to_le_bytes();b[i*4..i*4+4].copy_from_slice(&n);}IpAddr::V6(Ipv6Addr::from(b))}else{return None};
     Some(format!("{ip}:{port}"))
 }
+fn merge_trace_hop(hops:&mut Vec<TraceHop>,mut h:TraceHop){
+    if let Some(old)=hops.iter_mut().find(|x|x.ttl==h.ttl){if old.ip.is_none(){old.ip=h.ip.take();}if old.host.is_empty(){old.host=h.host;}if old.asn.is_empty(){old.asn=h.asn;}if old.location.is_empty(){old.location=h.location;}old.rtts_ms.extend(h.rtts_ms);}
+    else {hops.push(h);hops.sort_by_key(|x|x.ttl);}
+}
+fn parse_nexttrace_line(line:&str)->Option<TraceHop>{
+    let f:Vec<_>=line.trim().split('|').collect();if f.len()<8{return None}
+    let ttl=f[0].parse::<u8>().ok()?;if ttl==0{return None}
+    if f[1]=="*" {return Some(TraceHop{ttl,..Default::default()});}
+    let ip=f[1].parse::<IpAddr>().ok()?.to_string();
+    let mut rtts_ms=Vec::new();if let Ok(v)=f[3].parse::<f64>(){if v.is_finite()&&v>=0.0{rtts_ms.push(v.round() as u64);}}
+    let location=f.get(5..10).unwrap_or(&[]).iter().map(|x|x.trim()).filter(|x|!x.is_empty()).map(str::to_owned).collect();
+    Some(TraceHop{ttl,ip:Some(ip),host:f.get(2).unwrap_or(&"").trim_end_matches('.').to_owned(),asn:f.get(4).unwrap_or(&"").trim().to_owned(),location,rtts_ms})
+}
 fn parse_trace_hop(line:&str)->Option<TraceHop>{
     let f:Vec<_>=line.split_whitespace().collect();let ttl=f.first()?.parse::<u8>().ok()?;
-    if f.get(1)==Some(&"*"){return Some(TraceHop{ttl,ip:None,rtts_ms:Vec::new()})}
+    if f.get(1)==Some(&"*"){return Some(TraceHop{ttl,ip:None,rtts_ms:Vec::new(),..Default::default()})}
     let ip=f.iter().skip(1).find_map(|v|v.trim_matches(|c|c=='('||c==')').parse::<IpAddr>().ok()).map(|x|x.to_string());
     let rtts_ms=f.iter().filter_map(|v|v.trim_end_matches("ms").parse::<f64>().ok()).filter(|x|x.is_finite()&&*x>=0.0).map(|x|x.round() as u64).collect();
-    Some(TraceHop{ttl,ip,rtts_ms})
+    Some(TraceHop{ttl,ip,rtts_ms,..Default::default()})
 }
 pub fn valid_trace_target(s:&str)->bool{
     if s.is_empty()||s.len()>253||s.starts_with('-')||s.starts_with('.') {return false}
