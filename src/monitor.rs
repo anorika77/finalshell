@@ -40,8 +40,8 @@ m end
 const NETWORK_SCRIPT: &str = r#"export LC_ALL=C
 m() { echo "---FINALLYSHELL:$1---"; }
 m uname; uname -s
-if command -v ss >/dev/null 2>&1; then m uid; id -u 2>/dev/null
-m ss; ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null; else
+m uid; id -u 2>/dev/null
+if command -v ss >/dev/null 2>&1; then m ss; ss -tunapiH 2>/dev/null || ss -tunapi 2>/dev/null; else
 m tcp; cat /proc/net/tcp 2>/dev/null
 m tcp6; cat /proc/net/tcp6 2>/dev/null
 m udp; cat /proc/net/udp 2>/dev/null
@@ -309,7 +309,7 @@ fn parse_ss_line(line:&str)->Option<SocketInfo>{
 fn parse_ss_info(s:&mut SocketInfo,line:&str){
     if s.protocol!="tcp"||s.state=="LISTEN"{return}
     for field in line.split_whitespace(){if let Some((k,v))=field.split_once(':'){if let Ok(n)=v.parse::<u64>(){match k{
-        "bytes_acked"=>{s.sent=n.saturating_sub(u64::from(n>0));s.has_bytes=true},
+        "bytes_acked"=>{s.sent=n.saturating_sub((n>0) as u64);s.has_bytes=true},
         "bytes_sent"=>{if !s.has_bytes{s.sent=n;s.has_bytes=true}},
         "bytes_received"=>s.received=n,_=>{}
     }}}}
