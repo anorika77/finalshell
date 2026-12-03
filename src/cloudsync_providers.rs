@@ -1,7 +1,7 @@
 use crate::cloudsync::{Remote,RemoteError,Version};
 use async_trait::async_trait;
 use hmac::{Hmac,Mac};
-use reqwest::{header::{HeaderMap,HeaderValue,AUTHORIZATION,CONTENT_TYPE,ETAG},Method,StatusCode,Url};
+use reqwest::{header::{HeaderMap,AUTHORIZATION,CONTENT_TYPE,ETAG},Method,StatusCode,Url};
 use serde::Deserialize;
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeMap,time::Duration};
@@ -38,10 +38,24 @@ impl GistRemote{
   r.json().await.map_err(|e|RemoteError::Http(e.to_string()))
  }
  async fn find(&self)->Result<String,RemoteError>{
-  let r=self.auth(self.client.get(self.api("/gists?per_page=100"))).send().await.map_err(|e|RemoteError::Http(e.to_string()))?;
-  if !r.status().is_success(){return Err(classify(r.status()))}
-  let docs:Vec<GistDoc>=r.json().await.map_err(|e|RemoteError::Http(e.to_string()))?;
-  docs.into_iter().find(|d|d.files.contains_key(FILE_NAME)).map(|d|d.id).ok_or(RemoteError::NotFound)
+  let mut next=Some(self.api("/gists?per_page=100"));let mut best=None;
+  for _ in 0..10{
+   let Some(url)=next.take() else{break};
+   let r=self.auth(self.client.get(&url)).send().await.map_err(|e|RemoteError::Http(e.to_string()))?;
+   if !r.status().is_success(){return Err(classify(r.status()))}
+   let link=r.headers().get(reqwest::header::LINK).and_then(|v|v.to_str().ok()).unwrap_or("").to_owned();
+   let docs:Vec<GistDoc>=r.json().await.map_err(|e|RemoteError::Http(e.to_string()))?;
+   for d in docs{if d.files.contains_key(FILE_NAME)&&!d.id.is_empty()&&best.is_none(){best=Some(d.id)}}
+   next=link.split(',').find_map(|part|{
+    let mut it=part.trim().split(';');let target=it.next()?.trim();
+    let is_next=it.any(|x|x.trim().replace(' ',"")=="rel=\\"next\\"");
+    if !is_next||!target.starts_with('<')||!target.ends_with('>'){return None}
+    let candidate=&target[1..target.len()-1];
+    let a=Url::parse(&self.base_url).ok()?;let b=Url::parse(candidate).ok()?;
+    if a.scheme()!=b.scheme()||a.host_str()!=b.host_str(){None}else{Some(candidate.to_owned())}
+   });
+  }
+  best.ok_or(RemoteError::NotFound)
  }
  async fn create(&self,data:&[u8])->Result<(String,Version),RemoteError>{
   let content=std::str::from_utf8(data).map_err(|_|RemoteError::Http("gist payload must be UTF-8".into()))?;
