@@ -167,9 +167,11 @@ pub async fn sync<R:Remote>(remote:&R,request:&SyncRequest)->Result<SyncResult,R
    Err(e)=>return Err(e)
   };
   if request.force {
-   let out=seal(&request.password,&serde_json::to_vec(&local).map_err(|e|RemoteError::Http(e.to_string()))?,None).map_err(|e|RemoteError::Http(e.to_string()))?;
+   let mut outp=local.clone();outp.device=request.device.clone();outp.updated_at=Some(chrono::Utc::now().to_rfc3339());outp.schema=PAYLOAD_SCHEMA;
+   let plain=serde_json::to_vec(&outp).map_err(|e|RemoteError::Http(e.to_string()))?;
+   let out=seal(&request.password,&plain,None).map_err(|e|RemoteError::Http(e.to_string()))?;
    let _=remote.put(&out,version.as_ref()).await?;
-   return Ok(SyncResult{merged:local,envelope:out,uploaded:true,created,changed:false,conflicts:0,remote_device:String::new()})
+   return Ok(SyncResult{merged:outp,envelope:out,uploaded:true,created,changed:false,conflicts:0,remote_device:String::new()})
   }
   let Some(data)=remote_data else{
    let mut outp=local.clone();outp.device=request.device.clone();outp.updated_at=Some(chrono::Utc::now().to_rfc3339());outp.schema=PAYLOAD_SCHEMA;
