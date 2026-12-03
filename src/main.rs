@@ -1,3 +1,7 @@
+pub mod remotefs;
+pub mod keystore;
+pub mod geo;
+pub mod cloudsync;
 pub mod config;
 pub mod command_tools;
 pub mod forward;

@@ -1,0 +1,69 @@
+use serde::{Deserialize,Serialize};
+use sha2::{Digest,Sha256};
+use std::sync::atomic::{AtomicU64,Ordering};
+
+pub const CHUNK_SIZE:usize=2048;
+const MAX_PARTS:usize=64;
+static GENERATION:AtomicU64=AtomicU64::new(1);
+
+pub trait SecretBackend:Send+Sync {
+    fn get(&self,key:&str)->Result<Option<String>,String>;
+    fn set(&self,key:&str,value:&str)->Result<(),String>;
+    fn delete(&self,key:&str)->Result<(),String>;
+}
+#[derive(Debug,Clone,Serialize,Deserialize,Default)]
+pub struct Secret { pub key:Vec<u8>, #[serde(default,skip_serializing_if="String::is_empty")] pub passphrase:String }
+impl Secret { pub fn wipe(&mut self){self.key.fill(0);self.key.clear();self.passphrase.clear();} }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum KeyStoreError { Backend(String),NotFound,Incomplete,TooLarge }
+impl std::fmt::Display for KeyStoreError {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{match self{Self::Backend(e)=>write!(f,"credential store: {e}"),Self::NotFound=>f.write_str("key is not in the credential store"),Self::Incomplete=>f.write_str("key in credential store is incomplete"),Self::TooLarge=>f.write_str("key is too large")}}}
+impl std::error::Error for KeyStoreError {}
+#[derive(Clone)]
+struct Manifest { generation:String, parts:usize, digest:String }
+pub struct KeyStore<B:SecretBackend>{backend:B}
+impl<B:SecretBackend> KeyStore<B>{
+ pub fn new(backend:B)->Self{Self{backend}}
+ fn manifest_key(id:&str)->String{format!("sshkey/{id}")}
+ fn part_key(id:&str,g:&str,n:usize)->String{format!("sshkey/{id}/{g}/{n}")}
+ fn read_manifest(&self,id:&str)->Result<Option<Manifest>,KeyStoreError>{
+  let Some(s)=self.backend.get(&Self::manifest_key(id)).map_err(KeyStoreError::Backend)? else{return Ok(None)};
+  let f:Vec<_>=s.split_whitespace().collect();if f.len()!=4||f[0]!="v1"{return Ok(None)}
+  let Ok(parts)=f[2].parse::<usize>() else{return Ok(None)};
+  if parts==0||parts>MAX_PARTS||f[1].is_empty()||f[3].len()!=64{return Ok(None)}
+  Ok(Some(Manifest{generation:f[1].into(),parts,digest:f[3].into()}))
+ }
+ pub fn put(&self,id:&str,secret:&Secret)->Result<(),KeyStoreError>{
+  let payload=serde_json::to_vec(secret).map_err(|e|KeyStoreError::Backend(e.to_string()))?;
+  let parts=payload.len().div_ceil(CHUNK_SIZE);if parts==0||parts>MAX_PARTS{return Err(KeyStoreError::TooLarge)}
+  let old=self.read_manifest(id)?;let generation=format!("{:x}-{:x}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),GENERATION.fetch_add(1,Ordering::Relaxed));
+  let digest=format!("{:x}",Sha256::digest(&payload));
+  for (n,chunk) in payload.chunks(CHUNK_SIZE).enumerate(){
+   if let Err(e)=self.backend.set(&Self::part_key(id,&generation,n),&String::from_utf8_lossy(chunk)){
+    for i in 0..n{let _=self.backend.delete(&Self::part_key(id,&generation,i));}
+    return Err(KeyStoreError::Backend(e))
+   }
+  }
+  let line=format!("v1 {generation} {parts} {digest}");
+  if let Err(e)=self.backend.set(&Self::manifest_key(id),&line){
+   for i in 0..parts{let _=self.backend.delete(&Self::part_key(id,&generation,i));}
+   return Err(KeyStoreError::Backend(e))
+  }
+  if let Some(old)=old{for i in 0..old.parts{let _=self.backend.delete(&Self::part_key(id,&old.generation,i));}}
+  Ok(())
+ }
+ pub fn get(&self,id:&str)->Result<Secret,KeyStoreError>{
+  let m=self.read_manifest(id)?.ok_or(KeyStoreError::NotFound)?;let mut payload=Vec::new();
+  for i in 0..m.parts{
+   let v=self.backend.get(&Self::part_key(id,&m.generation,i)).map_err(KeyStoreError::Backend)?.ok_or(KeyStoreError::Incomplete)?;
+   if v.len()>CHUNK_SIZE||(i+1<m.parts&&v.len()!=CHUNK_SIZE){return Err(KeyStoreError::Incomplete)}
+   payload.extend_from_slice(v.as_bytes());
+  }
+  if format!("{:x}",Sha256::digest(&payload))!=m.digest{return Err(KeyStoreError::Incomplete)}
+  serde_json::from_slice(&payload).map_err(|_|KeyStoreError::Incomplete)
+ }
+ pub fn delete(&self,id:&str)->Result<(),KeyStoreError>{
+  let m=self.read_manifest(id)?;self.backend.delete(&Self::manifest_key(id)).map_err(KeyStoreError::Backend)?;
+  if let Some(m)=m{for i in 0..m.parts{self.backend.delete(&Self::part_key(id,&m.generation,i)).map_err(KeyStoreError::Backend)?;}}
+  Ok(())
+ }
+}
