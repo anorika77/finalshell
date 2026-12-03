@@ -27,3 +27,27 @@ impl<B:SecretBackend> KeyStore<B>{
  pub fn backend_set(&self,key:&str,value:&str)->Result<(),KeyStoreError>{self.backend.set(key,value).map_err(KeyStoreError::Backend)}
  pub fn delete(&self,id:&str)->Result<(),KeyStoreError>{let m=self.read_manifest(id)?;self.backend.delete(&Self::manifest_key(id)).map_err(KeyStoreError::Backend)?;if let Some(m)=m{for i in 0..m.parts{self.backend.delete(&Self::part_key(id,&m.generation,i)).map_err(KeyStoreError::Backend)?;}}Ok(())}
 }
+
+/// Native platform credential-store adapter. Uses macOS Keychain,
+/// Windows Credential Manager and Linux kernel keyutils according to the
+/// target platform; no plaintext file fallback is provided.
+#[derive(Debug,Clone,Copy,Default)]
+pub struct PlatformSecretBackend;
+impl PlatformSecretBackend {
+ const SERVICE:&'static str="FinalShell";
+ fn entry(key:&str)->Result<keyring::Entry,String>{
+  keyring::Entry::new(Self::SERVICE,key).map_err(|e|e.to_string())
+ }
+}
+impl SecretBackend for PlatformSecretBackend {
+ fn get(&self,key:&str)->Result<Option<String>,String>{
+  let entry=Self::entry(key)?;
+  match entry.get_password(){Ok(v)=>Ok(Some(v)),Err(keyring::Error::NoEntry)=>Ok(None),Err(e)=>Err(e.to_string())}
+ }
+ fn set(&self,key:&str,value:&str)->Result<(),String>{
+  Self::entry(key)?.set_password(value).map_err(|e|e.to_string())
+ }
+ fn delete(&self,key:&str)->Result<(),String>{
+  match Self::entry(key)?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),Err(e)=>Err(e.to_string())}
+ }
+}
