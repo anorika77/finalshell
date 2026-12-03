@@ -72,7 +72,7 @@ impl Remote for GistRemote{
    let r=self.client.get(u).send().await.map_err(|e|RemoteError::Http(e.to_string()))?;
    if !r.status().is_success(){return Err(classify(r.status()))}body_limited(r).await?
   }else{f.content.as_bytes().to_vec()};
-  Ok((data,Version{tag:d.version()}))
+  Ok((data,Version{tag:format!("{}:{}",id,d.version())}))
  }
  async fn put(&self,data:&[u8],previous:Option<&Version>)->Result<Version,RemoteError>{
   if self.token.is_empty(){return Err(RemoteError::Auth)}
@@ -80,13 +80,13 @@ impl Remote for GistRemote{
   let id=if self.id.is_empty(){String::new()}else{self.id.clone()};
   if id.is_empty(){let (new_id,v)=self.create(data).await?;return Ok(Version{tag:format!("{}:{}",new_id,v.tag)})}
   let current=self.fetch(&id).await?;
-  if let Some(p)=previous{if !p.tag.is_empty()&&current.version()!=p.tag{return Err(RemoteError::Conflict)}}
+  if let Some(p)=previous{if !p.tag.is_empty()&&format!("{}:{}",id,current.version())!=p.tag{return Err(RemoteError::Conflict)}}
   else if current.files.contains_key(FILE_NAME){return Err(RemoteError::Conflict)}
   let body=serde_json::json!({"files":{FILE_NAME:{"content":content}}});
   let r=self.auth(self.client.patch(self.api(&format!("/gists/{}",id)))).json(&body).send().await.map_err(|e|RemoteError::Http(e.to_string()))?;
   if !r.status().is_success(){return Err(classify(r.status()))}
   let d:GistDoc=r.json().await.map_err(|e|RemoteError::Http(e.to_string()))?;
-  Ok(Version{tag:d.version()})
+  Ok(Version{tag:format!("{}:{}",id,d.version())})
  }
 }
 
@@ -122,11 +122,11 @@ impl S3Remote{
   if data.is_some(){headers.push(("content-type","application/json".into()))}
   if let Some(v)=prev{if !v.tag.is_empty(){headers.push(("if-match",v.tag.clone()))}}
   headers.sort_by(|a,b|a.0.cmp(b.0));
-  let canonical_headers=headers.iter().map(|(k,v)|format!("{k}:{v.trim()}\\n")).collect::<String>();
+  let canonical_headers=headers.iter().map(|(k,v)|format!("{k}:{v.trim()}\n")).collect::<String>();
   let signed=headers.iter().map(|(k,_)|*k).collect::<Vec<_>>().join(";");
-  let canonical=format!("{}\\n{}\\n\\n{}\\n{}\\n{}",method,path,canonical_headers,signed,payload_hash);
+  let canonical=format!("{}\n{}\n\n{}\n{}\n{}",method,path,canonical_headers,signed,payload_hash);
   let scope=format!("{day}/{}/s3/aws4_request",self.region);
-  let to_sign=format!("AWS4-HMAC-SHA256\\n{amz}\\n{scope}\\n{}",hex(&Sha256::digest(canonical.as_bytes())));
+  let to_sign=format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}",hex(&Sha256::digest(canonical.as_bytes())));
   let kdate=hmac_sha256(format!("AWS4{}",self.secret_access_key).as_bytes(),day.as_bytes());
   let kregion=hmac_sha256(&kdate,self.region.as_bytes());let kservice=hmac_sha256(&kregion,b"s3");let signing=hmac_sha256(&kservice,b"aws4_request");
   let signature=hex(&hmac_sha256(&signing,to_sign.as_bytes()));
@@ -158,4 +158,8 @@ fn hmac_sha256(key:&[u8],data:&[u8])->Vec<u8>{let mut m=Hmac::<Sha256>::new_from
 fn aws_escape(s:&str)->String{
  let mut out=String::new();for b in s.bytes(){if b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'|b'.'|b'~'){out.push(b as char)}else{out.push_str(&format!("%{b:02X}"))}}out
 }
-fn aws_path(path:&str)->String{path.split('/').map(aws_escape).collect::<Vec<_>>().join("/")}
+fn aws_path(path:&str)->String{
+ let mut out=String::new();let b=path.as_bytes();let mut i=0;
+ while i<b.len(){let c=b[i];if c==b'%'&&i+2<b.len()&&b[i+1].is_ascii_hexdigit()&&b[i+2].is_ascii_hexdigit(){out.push('%');out.push((b[i+1] as char).to_ascii_uppercase());out.push((b[i+2] as char).to_ascii_uppercase());i+=3;continue}
+ if c==b'/'||c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'|b'.'|b'~'){out.push(c as char)}else{out.push_str(&format!("%{c:02X}"))}i+=1;}out
+}
