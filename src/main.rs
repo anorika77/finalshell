@@ -1,3 +1,5 @@
+pub mod cloudsync_providers;
+pub mod cloudsync_settings;
 pub mod key_manager;
 pub mod remotefs;
 pub mod keystore;
