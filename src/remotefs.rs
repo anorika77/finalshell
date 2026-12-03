@@ -173,7 +173,17 @@ pub fn extract_archive(data:&[u8],destination:&Path)->Result<(),SftpError>{
     let decoder=GzDecoder::new(std::io::Cursor::new(data));
     let mut archive=tar::Archive::new(decoder);
     std::fs::create_dir_all(destination)?;
-    archive.unpack(destination).map_err(SftpError::Io)
+    for item in archive.entries().map_err(SftpError::Io)?{
+        let mut entry=item.map_err(SftpError::Io)?;
+        let relative=entry.path().map_err(SftpError::Io)?.into_owned();
+        if relative.as_os_str().is_empty()||relative.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::RootDir|std::path::Component::Prefix(_))){
+            return Err(SftpError::Protocol(format!("unsafe path in archive: {}",relative.display())))
+        }
+        if !entry.unpack_in(destination).map_err(SftpError::Io)?{
+            return Err(SftpError::Protocol(format!("archive entry escapes destination: {}",relative.display())))
+        }
+    }
+    Ok(())
 }
 
 fn shell_quote(value:&str)->String{
