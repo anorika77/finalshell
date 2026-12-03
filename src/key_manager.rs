@@ -15,8 +15,13 @@ impl<B:SecretBackend> Clone for KeyManager<B>{fn clone(&self)->Self{Self{store:s
 impl<B:SecretBackend> KeyManager<B>{
  pub fn new(backend:B)->Self{Self{store:Arc::new(KeyStore::new(backend))}}
  fn valid_id(id:&str)->bool{!id.is_empty()&&id!="index"&&id.len()<=128&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_'||b==b'.')}
- fn read_index(&self)->Result<Vec<KeyMetadata>,KeyManagerError>{match self.store.backend_get("sshkey/index")?{None=>Ok(Vec::new()),Some(s)=>serde_json::from_str(&s).map_err(|e|KeyManagerError::Index(e.to_string()))}}
- fn write_index(&self,items:&[KeyMetadata])->Result<(),KeyManagerError>{self.store.backend_set("sshkey/index",&serde_json::to_string(items).map_err(|e|KeyManagerError::Index(e.to_string()))?)?;Ok(())}
+ fn read_index(&self)->Result<Vec<KeyMetadata>,KeyManagerError>{
+  match self.store.get("index"){Ok(mut secret)=>{let parsed=serde_json::from_slice(&secret.key).map_err(|e|KeyManagerError::Index(e.to_string()));secret.wipe();parsed},Err(KeyStoreError::NotFound)=>Ok(Vec::new()),Err(e)=>Err(e.into())}
+ }
+ fn write_index(&self,items:&[KeyMetadata])->Result<(),KeyManagerError>{
+  let bytes=serde_json::to_vec(items).map_err(|e|KeyManagerError::Index(e.to_string()))?;
+  self.store.put("index",&Secret{key:bytes,passphrase:String::new()})?;Ok(())
+ }
  fn inspect(id:&str,label:&str,bytes:&[u8],passphrase:Option<&str>)->Result<KeyMetadata,KeyManagerError>{
   let pem=std::str::from_utf8(bytes).map_err(|e|KeyManagerError::InvalidKey(e.to_string()))?;
   let key=keys::decode_secret_key(pem,passphrase).map_err(|e|KeyManagerError::InvalidKey(e.to_string()))?;

@@ -24,6 +24,7 @@ pub enum ConnectionError {
     AlreadyConnected(String),
     HostStillConnected(String),
     MissingCredential(&'static str),
+    KeyManager(String),
 }
 
 impl std::fmt::Display for ConnectionError {
@@ -39,6 +40,7 @@ impl std::fmt::Display for ConnectionError {
                     "disconnect SSH host before permanently removing it: {id}"
                 )
             }
+            Self::KeyManager(message) => f.write_str(message),
             Self::MissingCredential(kind) => {
                 write!(f, "credential is required for SSH authentication: {kind}")
             }
@@ -738,6 +740,42 @@ impl ConnectionManager {
             }
         };
 
+        let client = SshClient::connect(&host, credentials, options).await?;
+        let previous_store = self.store.clone();
+        self.clients.insert(host_id.into(), client);
+        self.store.mark_connected(host_id, utc_timestamp());
+        if let Err(error) = self.save() {
+            self.store = previous_store;
+            if let Some(client) = self.clients.remove(host_id) {
+                let _ = client.disconnect().await;
+            }
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    /// Connect using a key held in the platform credential store. The
+    /// private key never needs a persistent path or a host-profile field.
+    pub async fn connect_host_using_key<B: crate::keystore::SecretBackend>(
+        &mut self,
+        host_id: &str,
+        key_manager: &crate::key_manager::KeyManager<B>,
+        key_id: &str,
+        options: SshOptions,
+    ) -> Result<(), ConnectionError> {
+        if self.clients.contains_key(host_id) {
+            return Err(ConnectionError::AlreadyConnected(host_id.into()));
+        }
+        let host = self.store.host(host_id).cloned()
+            .ok_or_else(|| ConnectionError::HostNotFound(host_id.into()))?;
+        if host.deleted() {
+            return Err(ConnectionError::HostDeleted(host_id.into()));
+        }
+        if host.auth != AUTH_KEY {
+            return Err(ConnectionError::Config("selected profile does not use SSH private-key authentication".into()));
+        }
+        let credentials = key_manager.credentials(key_id)
+            .map_err(|e| ConnectionError::KeyManager(e.to_string()))?;
         let client = SshClient::connect(&host, credentials, options).await?;
         let previous_store = self.store.clone();
         self.clients.insert(host_id.into(), client);
