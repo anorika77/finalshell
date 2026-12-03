@@ -220,3 +220,110 @@ pub async fn download_archive(client:&SftpClient,paths:&[String],local_dir:&Path
 
 trait EmptyFallback{fn if_empty(self,fallback:&str)->String;}
 impl EmptyFallback for String{fn if_empty(self,fallback:&str)->String{if self.is_empty(){fallback.into()}else{self}}}
+
+use std::{collections::{HashMap,VecDeque},sync::{Arc,atomic::{AtomicBool,Ordering}},time::{SystemTime,UNIX_EPOCH}};
+use tokio::sync::Mutex;
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum MoveFailure { InvalidName,SourceMissing,DestinationExists,FolderCollision,MoveIntoItself,Other(String) }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct MoveResult { pub source:String,pub destination:String,pub error:Option<MoveFailure> }
+
+/// Moves selected siblings independently. Existing destinations are never
+/// overwritten; a directory is never merged into another directory.
+pub async fn move_entries(client:&SftpClient,source_dir:&str,names:&[String],destination_dir:&str)->Vec<MoveResult>{
+    let mut results=Vec::with_capacity(names.len());
+    for name in names{
+        let source=remote_join(source_dir,name);let destination=remote_join(destination_dir,name);
+        let mut error=None;
+        if !valid_name(name){error=Some(MoveFailure::InvalidName)}
+        else if source_dir==destination_dir{ }
+        else{
+            match client.metadata(&source).await{
+                Err(_)=>error=Some(MoveFailure::SourceMissing),
+                Ok(src)=>{
+                    if src.file_type==RemoteFileType::Directory && (destination_dir==source || destination_dir.starts_with(&(source.trim_end_matches('/') .to_owned()+"/"))){
+                        error=Some(MoveFailure::MoveIntoItself);
+                    }else{
+                        match client.metadata(&destination).await{
+                            Ok(dst)=>error=Some(if src.file_type==RemoteFileType::Directory||dst.file_type==RemoteFileType::Directory{MoveFailure::FolderCollision}else{MoveFailure::DestinationExists}),
+                            Err(_)=>if let Err(e)=client.rename(&source,&destination).await{error=Some(MoveFailure::Other(e.to_string()))}
+                        }
+                    }
+                }
+            }
+        }
+        results.push(MoveResult{source,destination,error});
+    }
+    results
+}
+
+pub async fn mkdir_checked(client:&SftpClient,parent:&str,name:&str)->Result<String,SftpError>{
+    if !valid_name(name){return Err(SftpError::Protocol("invalid remote file name".into()))}
+    let target=remote_join(parent,name);
+    if client.metadata(&target).await.is_ok(){return Err(SftpError::Protocol(format!("destination already exists: {target}")))}
+    client.create_dir(&target).await?;Ok(target)
+}
+
+pub async fn create_empty_file(client:&SftpClient,parent:&str,name:&str)->Result<String,SftpError>{
+    if !valid_name(name){return Err(SftpError::Protocol("invalid remote file name".into()))}
+    let target=remote_join(parent,name);
+    if client.metadata(&target).await.is_ok(){return Err(SftpError::Protocol(format!("destination already exists: {target}")))}
+    client.write_file(&target,&[]).await?;Ok(target)
+}
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum TransferKind { Upload,Download,ArchiveUpload,ArchiveDownload }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum TransferState { Queued,Running,Completed,Failed,Cancelled }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct TransferJob {
+    pub id:u64,pub kind:TransferKind,pub source:String,pub destination:String,
+    pub state:TransferState,pub bytes_done:u64,pub files_done:u64,pub error:Option<String>
+}
+#[derive(Clone)]
+pub struct TransferTicket { pub id:u64,cancelled:Arc<AtomicBool> }
+impl TransferTicket { pub fn is_cancelled(&self)->bool{self.cancelled.load(Ordering::Acquire)} }
+struct QueueItem { job:TransferJob,cancelled:Arc<AtomicBool> }
+#[derive(Default)]
+struct QueueState { next_id:u64,items:HashMap<u64,QueueItem>,pending:VecDeque<u64>,active:Option<u64> }
+/// A single-active-job transfer queue. The UI/worker claims the next ticket,
+/// checks cancellation between I/O chunks and reports progress through update.
+#[derive(Clone,Default)]
+pub struct TransferQueue { inner:Arc<Mutex<QueueState>> }
+impl TransferQueue {
+ pub async fn enqueue(&self,kind:TransferKind,source:impl Into<String>,destination:impl Into<String>)->u64{
+  let mut q=self.inner.lock().await;q.next_id=q.next_id.max(1);
+  let id=q.next_id;q.next_id=q.next_id.saturating_add(1);
+  let job=TransferJob{id,kind,source:source.into(),destination:destination.into(),state:TransferState::Queued,bytes_done:0,files_done:0,error:None};
+  q.items.insert(id,QueueItem{job,cancelled:Arc::new(AtomicBool::new(false))});q.pending.push_back(id);id
+ }
+ pub async fn claim_next(&self)->Option<TransferTicket>{
+  let mut q=self.inner.lock().await;if q.active.is_some(){return None}
+  while let Some(id)=q.pending.pop_front(){
+   let Some(item)=q.items.get_mut(&id) else{continue};
+   if item.cancelled.load(Ordering::Acquire){item.job.state=TransferState::Cancelled;continue}
+   item.job.state=TransferState::Running;q.active=Some(id);
+   return Some(TransferTicket{id,cancelled:item.cancelled.clone()})
+  }None
+ }
+ pub async fn update(&self,id:u64,bytes:u64,files:u64)->bool{
+  let mut q=self.inner.lock().await;if let Some(item)=q.items.get_mut(&id){if item.job.state==TransferState::Running{item.job.bytes_done=bytes;item.job.files_done=files;return true}}false
+ }
+ pub async fn finish(&self,id:u64,result:Result<(),String>)->bool{
+  let mut q=self.inner.lock().await;let Some(item)=q.items.get_mut(&id)else{return false};
+  if item.cancelled.load(Ordering::Acquire){item.job.state=TransferState::Cancelled}
+  else{match result{Ok(())=>item.job.state=TransferState::Completed,Err(e)=>{item.job.state=TransferState::Failed;item.job.error=Some(e)}}}
+  if q.active==Some(id){q.active=None}true
+ }
+ pub async fn cancel(&self,id:u64)->bool{
+  let mut q=self.inner.lock().await;let Some(item)=q.items.get_mut(&id)else{return false};
+  item.cancelled.store(true,Ordering::Release);
+  if item.job.state==TransferState::Queued{item.job.state=TransferState::Cancelled;q.pending.retain(|x|*x!=id)}
+  true
+ }
+ pub async fn snapshot(&self)->Vec<TransferJob>{
+  let q=self.inner.lock().await;let mut v:Vec<_>=q.items.values().map(|x|x.job.clone()).collect();v.sort_by_key(|x|x.id);v
+ }
+ pub async fn clear_finished(&self){let mut q=self.inner.lock().await;q.items.retain(|_,v|matches!(v.job.state,TransferState::Queued|TransferState::Running));}
+}
