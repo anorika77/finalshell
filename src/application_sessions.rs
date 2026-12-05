@@ -340,10 +340,10 @@ impl ApplicationSessions {
         request: ConnectRequest,
     ) -> Result<(), ConnectionError> {
         let host_id = request.host_id.clone();
-        if let Some(terminals) = self.terminals.get_mut(&host_id) {
-            if let Ok(Some(snapshot)) = terminals.suspend_for_reconnect().await {
-                self.pending_terminal_snapshots.insert(host_id.clone(), snapshot);
-            }
+        if let Some(terminals) = self.terminals.get_mut(&host_id)
+            && let Some(snapshot) = terminals.suspend_for_reconnect().await
+        {
+            self.pending_terminal_snapshots.insert(host_id.clone(), snapshot);
         }
         if manager.client(&host_id).is_some() {
             self.transition(
@@ -388,7 +388,7 @@ impl ApplicationSessions {
             terminals.close_all().await;
         }
         self.pending_terminal_snapshots.remove(host_id);
-        let disconnected = manager.disconnect_host(host_id).await?;
+        let result = manager.disconnect_host(host_id).await;
         self.transition(
             host_id,
             generation,
@@ -398,7 +398,7 @@ impl ApplicationSessions {
             host_id: host_id.to_owned(),
             generation,
         });
-        Ok(disconnected)
+        result
     }
 
     pub async fn disconnect_all(

@@ -503,22 +503,16 @@ impl TerminalManager {
     /// Close remote PTY channels while retaining their rendered screens and
     /// pane layout. The returned snapshot can be passed to restore after SSH
     /// authentication succeeds again.
-    pub async fn suspend_for_reconnect(&mut self) -> Result<Option<TerminalManagerSnapshot>, SshError> {
+    pub async fn suspend_for_reconnect(&mut self) -> Option<TerminalManagerSnapshot> {
         let snapshot = self.snapshot();
         let sessions = std::mem::take(&mut self.sessions);
-        let mut first_error = None;
         for (_, mut session) in sessions {
-            if let Err(error) = session.close().await
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
+            // A lost SSH transport commonly makes channel close fail. The
+            // rendered screen is still valuable, so suspension is best effort.
+            let _ = session.close().await;
         }
         self.active = None;
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        Ok(snapshot)
+        snapshot
     }
 
     /// Reopens all PTYs from a snapshot and restores the split tree and
