@@ -111,6 +111,13 @@ impl TerminalScreen {
         self.parser.process(decoded.as_bytes());
     }
 
+    /// Restore a previously rendered terminal transcript. The transcript
+    /// is already UTF-8 ANSI output, independent of the remote shell charset.
+    pub fn restore_formatted_history(&mut self, bytes: &[u8]) {
+        self.parser.process(b"\x1b[?1049l\x1b[?1047l\x1b[?47l\x1b[?6l");
+        self.parser.process(bytes);
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.rows = rows.max(1);
         self.cols = cols.max(1);

@@ -257,6 +257,9 @@ pub struct TerminalPaneSnapshot {
     pub cols: u32,
     pub rows: u32,
     pub charset: TerminalCharset,
+    /// Rendered ANSI transcript retained across SSH reconnects.
+    #[serde(default)]
+    pub history: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,6 +485,11 @@ impl TerminalManager {
                         .get(&old_id)
                         .map(TerminalScreen::charset)
                         .unwrap_or(TerminalCharset::Utf8),
+                    history: self
+                        .screens
+                        .get(&old_id)
+                        .map(TerminalScreen::contents_formatted)
+                        .unwrap_or_default(),
                 }
             })
             .collect();
@@ -492,8 +500,30 @@ impl TerminalManager {
         })
     }
 
-    /// Reopens all PTYs from a snapshot and restores the split tree with fresh channel IDs.
-    /// On any failure, every PTY opened by this restore attempt is closed.
+    /// Close remote PTY channels while retaining their rendered screens and
+    /// pane layout. The returned snapshot can be passed to restore after SSH
+    /// authentication succeeds again.
+    pub async fn suspend_for_reconnect(&mut self) -> Result<Option<TerminalManagerSnapshot>, SshError> {
+        let snapshot = self.snapshot();
+        let sessions = std::mem::take(&mut self.sessions);
+        let mut first_error = None;
+        for (_, mut session) in sessions {
+            if let Err(error) = session.close().await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        self.active = None;
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(snapshot)
+    }
+
+    /// Reopens all PTYs from a snapshot and restores the split tree and
+    /// rendered terminal transcript with fresh channel IDs. On any failure,
+    /// every PTY opened by this restore attempt is closed.
     pub async fn restore(
         &mut self,
         ssh: &SshClient,
@@ -519,12 +549,20 @@ impl TerminalManager {
             ));
         }
 
+        self.screens.clear();
+        self.options.clear();
+        self.active = None;
+        self.layout = None;
+
         let mut remap = BTreeMap::new();
         for pane in &snapshot.panes {
             match self.open(ssh, &pane.term, pane.cols, pane.rows).await {
                 Ok(new_id) => {
                     remap.insert(pane.old_id, new_id);
                     self.set_charset(new_id, pane.charset);
+                    if let Some(screen) = self.screens.get_mut(&new_id) {
+                        screen.restore_formatted_history(&pane.history);
+                    }
                 }
                 Err(error) => {
                     self.close_all().await;
