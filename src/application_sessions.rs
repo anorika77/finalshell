@@ -86,12 +86,28 @@ struct SessionRecord {
     status: ApplicationSessionStatus,
 }
 
+/// A cloneable cancellation handle that can be kept by a UI task while
+/// ApplicationSessions is mutably borrowed by an in-flight connection.
+#[derive(Clone)]
+pub struct SessionCancelHandle {
+    generation: Arc<AtomicU64>,
+    signal: watch::Sender<u64>,
+}
+
+impl SessionCancelHandle {
+    pub fn cancel(&self) {
+        let next = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.signal.send_replace(next);
+    }
+}
+
 /// Coordinates saved profiles with live SSH transports. The upstream app
 /// opens "Connect all" entries one after another, serializing secret prompts;
 /// this coordinator preserves that ordering and isolates each failure.
 pub struct ApplicationSessions {
     records: BTreeMap<String, SessionRecord>,
     generations: BTreeMap<String, Arc<AtomicU64>>,
+    cancellation: BTreeMap<String, watch::Sender<u64>>,
     events: Vec<ApplicationSessionEvent>,
 }
 
@@ -106,6 +122,7 @@ impl ApplicationSessions {
         Self {
             records: BTreeMap::new(),
             generations: BTreeMap::new(),
+            cancellation: BTreeMap::new(),
             events: Vec::new(),
         }
     }
@@ -130,6 +147,18 @@ impl ApplicationSessions {
             .entry(host_id.to_owned())
             .or_insert_with(|| Arc::new(AtomicU64::new(0)))
             .clone()
+    }
+
+    /// Obtain before starting connect/reconnect; the handle remains usable
+    /// from another task while the coordinator is awaiting network I/O.
+    pub fn cancel_handle(&mut self, host_id: &str) -> SessionCancelHandle {
+        let generation = self.generation_counter(host_id);
+        let signal = self
+            .cancellation
+            .entry(host_id.to_owned())
+            .or_insert_with(|| watch::channel(generation.load(Ordering::SeqCst)).0)
+            .clone();
+        SessionCancelHandle { generation, signal }
     }
 
     fn transition(
@@ -159,12 +188,11 @@ impl ApplicationSessions {
         reconnecting: bool,
     ) -> Result<(), ConnectionError> {
         let host_id = request.host_id.clone();
-        let counter = self.generation_counter(&host_id);
+        let control = self.cancel_handle(&host_id);
+        let counter = control.generation.clone();
         let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let (cancel_tx, mut cancel_rx) = watch::channel(generation);
-        // Keep the sender alive for the duration of the attempt. A later
-        // operation advances the generation and makes this attempt stale.
-        let _cancel_tx = cancel_tx;
+        control.signal.send_replace(generation);
+        let mut cancel_rx = control.signal.subscribe();
         self.transition(
             &host_id,
             generation,
@@ -302,8 +330,10 @@ impl ApplicationSessions {
         manager: &mut ConnectionManager,
         host_id: &str,
     ) -> Result<bool, ConnectionError> {
-        let counter = self.generation_counter(host_id);
+        let control = self.cancel_handle(host_id);
+        let counter = control.generation.clone();
         let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        control.signal.send_replace(generation);
         self.transition(
             host_id,
             generation,
@@ -328,8 +358,9 @@ impl ApplicationSessions {
     ) -> Result<(), ConnectionError> {
         let ids = manager.connected_ids().into_iter().map(str::to_owned).collect::<Vec<_>>();
         for id in &ids {
-            let counter = self.generation_counter(id);
-            let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            let control = self.cancel_handle(id);
+            let generation = control.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            control.signal.send_replace(generation);
             self.transition(id, generation, ApplicationSessionStatus::Disconnecting);
         }
         manager.disconnect_all().await;
