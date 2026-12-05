@@ -158,7 +158,7 @@ fn decode_payload(password:&str,data:&[u8])->Result<Payload,CryptoError>{
 }
 /// Executes the original three-way merge/sync protocol. Conditional writes
 /// are retried up to three times when the provider reports a race.
-pub async fn sync<R:Remote>(remote:&R,request:&SyncRequest)->Result<SyncResult,RemoteError>{
+pub async fn sync<R:Remote+?Sized>(remote:&R,request:&SyncRequest)->Result<SyncResult,RemoteError>{
  let mut local=request.local.clone();local.schema=PAYLOAD_SCHEMA;
  for _ in 0..3 {
   let (remote_data,version,created)=match remote.get().await{
