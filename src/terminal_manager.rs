@@ -504,6 +504,11 @@ impl TerminalManager {
     /// pane layout. The returned snapshot can be passed to restore after SSH
     /// authentication succeeds again.
     pub async fn suspend_for_reconnect(&mut self) -> Option<TerminalManagerSnapshot> {
+        // Flush an incomplete multibyte sequence before serializing the
+        // rendered transcript. The caller should stop/drain its recv loop first.
+        for screen in self.screens.values_mut() {
+            screen.finish_input();
+        }
         let snapshot = self.snapshot();
         let sessions = std::mem::take(&mut self.sessions);
         for (_, mut session) in sessions {
