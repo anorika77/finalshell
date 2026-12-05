@@ -213,7 +213,7 @@ impl ApplicationSessions {
             result = &mut attempt => result,
             changed = cancel_rx.changed() => {
                 let _ = changed;
-                return Err(ConnectionError::Ssh("SSH connection attempt was superseded".into()));
+                Err(ConnectionError::Ssh("SSH connection attempt was cancelled".into()))
             }
         };
 
@@ -221,6 +221,12 @@ impl ApplicationSessions {
             if result.is_ok() {
                 let _ = manager.disconnect_host(&host_id).await;
             }
+            let current_generation = counter.load(Ordering::SeqCst);
+            self.transition(
+                &host_id,
+                current_generation,
+                ApplicationSessionStatus::Disconnected,
+            );
             return Err(ConnectionError::Ssh("stale SSH connection result discarded".into()));
         }
 
@@ -386,16 +392,16 @@ impl ApplicationSessions {
         if !confirm_before_close {
             return None;
         }
-        let host_ids = manager
-            .connected_ids()
-            .into_iter()
-            .filter(|id| matches!(
-                self.status(id),
+        let host_ids = self
+            .records
+            .iter()
+            .filter(|(_, record)| matches!(
+                record.status,
                 ApplicationSessionStatus::Connected
                     | ApplicationSessionStatus::Connecting
                     | ApplicationSessionStatus::Reconnecting
             ))
-            .map(str::to_owned)
+            .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         (!host_ids.is_empty()).then_some(CloseConfirmation { host_ids })
     }
