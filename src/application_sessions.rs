@@ -12,6 +12,7 @@ use crate::{
     config::Host,
     session::{ConnectionError, ConnectionManager},
     ssh::SshOptions,
+    terminal_manager::{TerminalManager, TerminalManagerSnapshot},
 };
 
 /// Application-level state for one saved SSH profile.
@@ -108,6 +109,8 @@ pub struct ApplicationSessions {
     records: BTreeMap<String, SessionRecord>,
     generations: BTreeMap<String, Arc<AtomicU64>>,
     cancellation: BTreeMap<String, watch::Sender<u64>>,
+    terminals: BTreeMap<String, TerminalManager>,
+    pending_terminal_snapshots: BTreeMap<String, TerminalManagerSnapshot>,
     events: Vec<ApplicationSessionEvent>,
 }
 
@@ -123,6 +126,8 @@ impl ApplicationSessions {
             records: BTreeMap::new(),
             generations: BTreeMap::new(),
             cancellation: BTreeMap::new(),
+            terminals: BTreeMap::new(),
+            pending_terminal_snapshots: BTreeMap::new(),
             events: Vec::new(),
         }
     }
@@ -140,6 +145,21 @@ impl ApplicationSessions {
 
     pub fn drain_events(&mut self) -> Vec<ApplicationSessionEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Register or access the terminal-pane manager belonging to one SSH tab.
+    /// The caller owns terminal rendering and output polling; this layer owns
+    /// its lifetime and guarantees cleanup before the SSH transport closes.
+    pub fn terminal_manager_mut(&mut self, host_id: &str) -> &mut TerminalManager {
+        self.terminals.entry(host_id.to_owned()).or_default()
+    }
+
+    pub fn terminal_manager(&self, host_id: &str) -> Option<&TerminalManager> {
+        self.terminals.get(host_id)
+    }
+
+    pub fn remove_terminal_manager(&mut self, host_id: &str) -> Option<TerminalManager> {
+        self.terminals.remove(host_id)
     }
 
     fn generation_counter(&mut self, host_id: &str) -> Arc<AtomicU64> {
@@ -320,6 +340,11 @@ impl ApplicationSessions {
         request: ConnectRequest,
     ) -> Result<(), ConnectionError> {
         let host_id = request.host_id.clone();
+        if let Some(terminals) = self.terminals.get_mut(&host_id) {
+            if let Ok(Some(snapshot)) = terminals.suspend_for_reconnect().await {
+                self.pending_terminal_snapshots.insert(host_id.clone(), snapshot);
+            }
+        }
         if manager.client(&host_id).is_some() {
             self.transition(
                 &host_id,
@@ -328,7 +353,21 @@ impl ApplicationSessions {
             );
             manager.disconnect_host(&host_id).await?;
         }
-        self.connect_attempt(manager, request, true).await
+        self.connect_attempt(manager, request, true).await?;
+
+        if let Some(snapshot) = self.pending_terminal_snapshots.get(&host_id).cloned() {
+            let client = manager.client(&host_id).ok_or_else(|| {
+                ConnectionError::Ssh("SSH connected without an installed client".into())
+            })?;
+            let terminals = self.terminals.entry(host_id.clone()).or_default();
+            terminals.restore(client, &snapshot).await.map_err(|error| {
+                ConnectionError::Ssh(format!(
+                    "SSH reconnected, but terminal panes could not be restored: {error}"
+                ))
+            })?;
+            self.pending_terminal_snapshots.remove(&host_id);
+        }
+        Ok(())
     }
 
     pub async fn disconnect(
@@ -345,6 +384,10 @@ impl ApplicationSessions {
             generation,
             ApplicationSessionStatus::Disconnecting,
         );
+        if let Some(mut terminals) = self.terminals.remove(host_id) {
+            terminals.close_all().await;
+        }
+        self.pending_terminal_snapshots.remove(host_id);
         let disconnected = manager.disconnect_host(host_id).await?;
         self.transition(
             host_id,
@@ -369,14 +412,26 @@ impl ApplicationSessions {
             control.signal.send_replace(generation);
             self.transition(id, generation, ApplicationSessionStatus::Disconnecting);
         }
-        manager.disconnect_all().await;
+        let mut first_error = None;
         for id in ids {
+            if let Some(mut terminals) = self.terminals.remove(&id) {
+                terminals.close_all().await;
+            }
+            self.pending_terminal_snapshots.remove(&id);
+            if let Err(error) = manager.disconnect_host(&id).await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
             let generation = self.generation(&id);
             self.transition(&id, generation, ApplicationSessionStatus::Disconnected);
             self.events.push(ApplicationSessionEvent::Disconnected {
                 host_id: id,
                 generation,
             });
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         Ok(())
     }
