@@ -1,3 +1,4 @@
+pub mod app_runtime;
 pub mod cloudsync_providers;
 pub mod cloudsync_settings;
 pub mod key_manager;
